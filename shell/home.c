@@ -3,6 +3,8 @@
    ({"label", "description", "launch"}) in /opt/okos/apps and ~/Apps. Launching one hands the screen,
    keys and sound over (plat_suspend), waits for it, and takes them back (plat_resume). */
 #include <ctype.h>
+#include <sys/ioctl.h>
+#include <linux/kd.h>
 #include <math.h>
 #include "sys_linux.h"
 #include "ui.h"
@@ -376,6 +378,7 @@ static void console(void) {
         if (f) { for (int i = 0; i <= g_theme && fgets(name, sizeof name, f); i++) {} fclose(f); name[strcspn(name, "\n")] = 0; }
         if (name[0]) { snprintf(cmd, sizeof cmd, "sudo -n setvtrgb %s/console/%s.vtrgb 2>/dev/null", data_dir, name); if (system(cmd)) {} }
     }
+    ioctl(0, KDSETMODE, KD_TEXT);   /* the kernel ignores VT switches away from a graphics-mode console */
     if (system("sudo -n /usr/bin/chvt 2 2>/dev/null")) {}
     usleep(500000);
     for (;;) {
