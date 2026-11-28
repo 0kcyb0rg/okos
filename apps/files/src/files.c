@@ -714,6 +714,14 @@ static void open_ent(int i, int as_text) {
     char p[1300]; ent_path(p, sizeof p, i);
     if (ents[i].dir) return;
     int k = as_text ? FK_TEXT : ents[i].kind;
+    if (!as_text && ext_in(ents[i].name, " cue chd pbp ")) {   /* a PlayStation game: the Games app plays it */
+        char dir[600];
+        if (find_app("Games", dir, sizeof dir) == 0) {
+            char launch[700]; snprintf(launch, sizeof launch, "%s/launch.sh", dir);
+            char *const argv[] = { launch, "--play", p, 0 };
+            if (run_app(dir, argv, 0) != 127) return;
+        }
+    }
     if (k == FK_TEXT) view_text(p);
     else if (k == FK_IMAGE) view_picture(i);
     else if (k == FK_MUSIC) play_music(i);

@@ -1,0 +1,7 @@
+{
+  "label": "Games",
+  "icon": "",
+  "iconsel": "",
+  "description": "PlayStation and Linux games, in one list",
+  "launch": "launch.sh"
+}

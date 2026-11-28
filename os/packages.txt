@@ -38,6 +38,7 @@ grub-efi-amd64-bin
 grub2-common
 dosfstools
 cage
+xwayland
 foot
 fonts-dejavu-core
 fontconfig

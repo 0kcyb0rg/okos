@@ -10,7 +10,7 @@
 #include "ui.h"
 
 #define OS_NAME "okOS"
-#define OS_VERSION "0.11.1"
+#define OS_VERSION "0.12.0"
 /* the installed okOS version: /etc/os-release follows okos-update; OS_VERSION is the fallback */
 static const char *os_version(void) {
     static char v[32];

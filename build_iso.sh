@@ -5,7 +5,7 @@
 # Runs on Ubuntu 24.04 (x86-64) as root. Needs internet access to archive.ubuntu.com.
 # Work files go to $WORK (default /var/tmp/okos-build).
 set -euo pipefail
-VERSION=0.11.1
+VERSION=0.12.0
 HERE=$(cd "$(dirname "$0")" && pwd)
 WORK=${WORK:-/var/tmp/okos-build}
 OUT=${OUT:-$HERE/out}
@@ -20,7 +20,7 @@ say() { printf '\n\033[1;35m== %s\033[0m\n' "$*"; }
 host_deps() {
     say "build tools"
     apt-get install -y --no-install-recommends debootstrap squashfs-tools xorriso grub-pc-bin grub-efi-amd64-bin grub-common \
-        mtools gcc make nasm pkg-config libdrm-dev libasound2-dev zlib1g-dev libgnutls28-dev libvterm-dev python3-fonttools dpkg-dev imagemagick python3 >/dev/null
+        mtools gcc make nasm pkg-config libdrm-dev libasound2-dev zlib1g-dev libgnutls28-dev libvterm-dev git python3-fonttools dpkg-dev imagemagick python3 >/dev/null
 }
 
 ffmpeg_min() {
@@ -51,6 +51,8 @@ apps() {
     "$HERE/apps/files/src/build_linux.sh" "$FF"
     "$HERE/apps/notes/src/build_linux.sh" "$FF"
     "$HERE/apps/terminal/src/build_linux.sh" "$FF"
+    "$HERE/apps/games/src/build_linux.sh" "$FF"
+    "$HERE/tools/build_cores.sh" "$WORK"
     say "theme assets (from THEMES[] in libatv/ui.c)"
     A=$WORK/assets; mkdir -p "$A/grub"
     python3 "$HERE/tools/themes.py" "$HERE/libatv" "$A"
@@ -141,6 +143,12 @@ configure() {
         cp -r "$HERE/apps/$app/config.json" "$S/sfx" "$D/"
         for f in icon.png stations.m3u catalog.txt; do [ -f "$HERE/apps/$app/$f" ] && cp "$HERE/apps/$app/$f" "$D/"; done
     done
+    # Games, with its emulator cores
+    D=$ROOT/opt/okos/apps/Games; rm -rf "$D"; mkdir -p "$D/cores"
+    install -m 755 "$HERE/apps/games/build/games" "$HERE/apps/games/launch.sh" "$D/"
+    cp -r "$HERE/apps/games/config.json" "$S/sfx" "$D/"
+    install -m 644 "$HERE"/apps/games/build/cores/*_libretro.so "$HERE"/apps/games/cores/*.opt "$D/cores/"
+    mkdir -p "$D/demos"; cp "$HERE"/apps/games/demos/* "$D/demos/"
     # Terminal and Claude (script apps: cage + foot in the theme's colours)
     for app in terminal claude; do
         D=$ROOT/opt/okos/apps/$(sed -n 's/.*"label"[^"]*"\([^"]*\)".*/\1/p' "$HERE/apps/$app/config.json"); rm -rf "$D"; mkdir -p "$D"

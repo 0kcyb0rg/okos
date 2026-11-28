@@ -32,6 +32,8 @@ Every app gets the Miyoo's buttons from the keyboard, and on the laptop the hint
 | Switch to running app 1, 2, 3… | Windows key + 1, 2, 3… |
 | Next running app | Windows key + Tab, Alt+Tab |
 
+**Gamepads** work everywhere too: plug one in and the d-pad (or left stick) moves, and the buttons go by position (bottom = A, right = B, left = X, top = Y), plus shoulders, Start and Select. The pad's home/guide button is the Windows key. As soon as you press something on the pad, the hint bar switches to button names; typing switches it back. Old SNES/PlayStation-style USB pads that number their buttons get the usual layout.
+
 - In search boxes and password fields a real keyboard types directly.
 - Touch: tap = press, long press = Y (save), swipe up/down = scroll, swipe left/right = page or seek. Tapping the TV in the corner goes back.
 - Volume and brightness keys work everywhere. Ctrl+Q quits an app.
@@ -59,6 +61,14 @@ Every app gets the Miyoo's buttons from the keyboard, and on the laptop the hint
   - Claude Code's program needs a processor with AVX (about 2011 or newer). The P1630's Core 2 Duo doesn't have it, so on computers like that the Claude app runs Claude Code **on your Mac over SSH** and shows it here. On the Mac, turn on System Settings → General → Sharing → Remote Login, and install Claude Code there. The first time, the app asks for the Mac's name and your user name there, makes a key, and asks for your Mac password once (`ssh-copy-id`). The choice is kept in `~/.config/okos/claude-remote`; delete it to set up again.
   - **Claude on the Mac can work on the laptop too.** While the Claude app is open, okOS starts a private SSH server on the laptop (127.0.0.1:22630, key-only, just your user) and tunnels it back to the Mac, where it's `ssh okos-laptop`. Setup adds that `Host okos-laptop` entry to the Mac's `~/.ssh/config` and writes `~/okos-laptop/CLAUDE.md`, which tells Claude how to read, edit and copy files on the laptop (`ssh`, `scp`, `rsync`, `sudo`). Claude starts in `~/okos-laptop`. The tunnel closes when you leave the app.
   - On a computer with AVX, the app installs Claude Code with the official installer (`curl -fsSL https://claude.ai/install.sh | bash`), which needs Wi-Fi and a Pro/Max/Team/Enterprise or Console account. Claude Code wants 4 GB+ RAM, so the installed system gets 2 GB of swap to help.
+- **Games**: PlayStation games and Linux games in one list, with filter tabs (All, PS1, Linux). Pick one and it plays; there's no emulator to choose or set up.
+  - Put games in `~/Games` (any folders inside), or in a `Games`, `roms` or `psx` folder on a USB stick. PlayStation games are `.cue`, `.chd`, `.pbp` or `.m3u` files (and `.bin`, `.iso`, `.img`, `.exe` inside a folder called `psx`, `ps1` or `playstation`). The `.bin` tracks a `.cue` names, and the discs an `.m3u` lists, are hidden so each game shows once. A in Files on a `.cue`, `.chd` or `.pbp` plays it too.
+  - Linux games: a folder in `~/Games` with a `launch.sh` in it, or any installed program whose `.desktop` file says it's a game. They run full screen in cage (with Xwayland for X11 games); quitting the game comes back to the list.
+  - The emulator is built in: Games loads the PCSX ReARMed libretro core straight into itself (`cores/`, built for the Core 2 with the Lightrec recompiler), with no RetroArch.
+  - **It carries on where you left off.** Leaving a game (Save and quit, the Windows key, or okOS stopping it) saves a resume point, and next time the game picks up from there. "Start over" in the game's menu, or "Play from the start" in the list's X menu, begins again. Memory cards are kept too. Both live in `~/Games/saves/psx`.
+  - In a game: Esc (or Select+Start on a pad) opens the menu: Resume, Start over, Change disc (for multi-disc `.m3u` games), Controls, Home screen, Save and quit. Keyboard: arrows, Z/Space = Cross, X = Circle, A = Square, S = Triangle, Q/W = L1/R1, E/R = L2/R2, Enter = Start, Right Shift or Backspace = Select. The Windows key pauses the game and goes home; Win+number comes back.
+  - A PlayStation BIOS is optional: games start with the built-in HLE BIOS, and putting a real one (`scph5501.bin` etc.) in `~/Games/bios` makes more of them work. Core settings can be changed in `~/.config/okos/games/pcsx_rearmed.opt` (`key = value`). By default it skips drawing a frame now and then if the laptop falls behind, so the sound stays smooth.
+  - "okOS Pad Test" comes with it: a tiny PlayStation program (source in `apps/games/demo`) that moves a square with the d-pad, colours it by button, lights a box for each button and beeps while Cross is held, for checking a pad and the sound.
 - **Pixel**: edits okOS's pixel art, meaning the laptop mascot (every mood and frame), ArchiveTV's TV, and the gear and star icons.
   - Each pixel is a colour role (outline, pink, screen, feet…), not a fixed colour, so one drawing works in all four themes. The right side previews the frame in Cute, Night, Game Boy and Plain at once.
   - Keys: A paints (hold A and move to draw), X erases, B picks the colour under the cursor, Y undoes. L/R change colour and L2/R2 change frame. SELECT paints on all frames at once, which is handy for the body or the feet. START saves. Tapping a pixel or a swatch works too.
@@ -171,9 +181,10 @@ libatv/        shared UI + Linux platform layer (ui.c is the single source of th
 apps/archivetv ArchiveTV: src/atv.c builds for both the Miyoo (src/build.sh) and okOS (src/build_linux.sh)
 apps/radio     Radio (the Miyoo Radio's player, rebuilt on libatv; FFmpeg handles https and HLS)
 apps/store     the Store; store/catalog.txt is its built-in catalog
+apps/games     Games: src/games.c (list + a small libretro frontend), cores/*.opt (core settings), demo/ (the pad test)
 shell/         okos-home, the home screen
 os/            rootfs files (session, autologin, Wi-Fi, sudo, console theme), packages.txt, GRUB menu
-tools/         pack_app.sh (Store packages), themes.py (THEMES[] -> themes.json, console palettes, fonts), render_boot.c (boot screen), make_overlay.py
+tools/         build_cores.sh (emulator cores, pinned commits, -march=core2), pack_app.sh (Store packages), themes.py (THEMES[] -> themes.json, console palettes, fonts), render_boot.c (boot screen), make_overlay.py
 build_iso.sh   builds everything into out/okos-<version>.iso (Ubuntu 24.04 host, run as root)
 ```
 

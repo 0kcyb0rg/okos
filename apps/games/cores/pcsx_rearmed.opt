@@ -1,0 +1,4 @@
+# okOS defaults for the PlayStation core (override in ~/.config/okos/games/pcsx_rearmed.opt)
+# skip drawing a frame now and then if the laptop falls behind, so the sound stays smooth
+pcsx_rearmed_frameskip_type = auto
+pcsx_rearmed_frameskip_threshold = 33

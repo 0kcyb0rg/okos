@@ -197,10 +197,12 @@ static void kms_close(void) {
 
 /* ======================= input: evdev ======================= */
 #define MAXDEV 16
-static struct { int fd; char path[40]; int abs; struct input_absinfo ax, ay; int x, y, down, pending_down; double t0; int x0, y0; } dev[MAXDEV];
+static struct { int fd; char path[40]; int abs; struct input_absinfo ax, ay; int x, y, down, pending_down; double t0; int x0, y0;
+                int pad, hat, stick, dirs; struct input_absinfo sx, sy; } dev[MAXDEV];   /* pad: a gamepad; hat/stick/dirs: d-pad bits held */
 static int ndev = 0;
 static double last_scan = -10;
 static int mod_shift, mod_ctrl, mod_alt, text_mode = 0;
+static int keynames_default = 0;   /* hints name keyboard keys; a gamepad press switches them to button names until a key is typed */
 static int rep_delay = 0, rep_int = 0, rep_key = 0, rep_code = 0; static double rep_next = 0;
 void plat_text_mode(int on) { text_mode = on; }
 
@@ -221,7 +223,8 @@ static void scan_inputs(void) {
         ioctl(fd, EVIOCGBIT(0, sizeof evb), evb);
         ioctl(fd, EVIOCGBIT(EV_KEY, sizeof keyb), keyb);
         ioctl(fd, EVIOCGBIT(EV_ABS, sizeof absb), absb);
-        int is_kbd = BIT(evb, EV_KEY) && (BIT(keyb, KEY_ENTER) || BIT(keyb, KEY_UP) || BIT(keyb, KEY_POWER) || BIT(keyb, KEY_VOLUMEUP) || BIT(keyb, BTN_SOUTH));
+        int is_pad = BIT(evb, EV_KEY) && (BIT(keyb, BTN_GAMEPAD) || BIT(keyb, BTN_JOYSTICK) || BIT(keyb, BTN_DPAD_UP));
+        int is_kbd = BIT(evb, EV_KEY) && (BIT(keyb, KEY_ENTER) || BIT(keyb, KEY_UP) || BIT(keyb, KEY_POWER) || BIT(keyb, KEY_VOLUMEUP) || is_pad);
         unsigned long propb[1] = { 0 }; ioctl(fd, EVIOCGPROP(sizeof propb), propb);
         /* touchscreens and pens (INPUT_PROP_DIRECT) and absolute tablets; touchpads (BTN_TOOL_FINGER, not direct) are skipped */
         int is_abs = BIT(evb, EV_ABS) && BIT(absb, ABS_X) && BIT(absb, ABS_Y) && (BIT(keyb, BTN_TOUCH) || BIT(keyb, BTN_LEFT) || BIT(keyb, BTN_STYLUS))
@@ -230,8 +233,13 @@ static void scan_inputs(void) {
         memset(&dev[ndev], 0, sizeof dev[0]);
         dev[ndev].fd = fd; snprintf(dev[ndev].path, sizeof dev[0].path, "%s", p);
         if (is_abs) { dev[ndev].abs = 1; ioctl(fd, EVIOCGABS(ABS_X), &dev[ndev].ax); ioctl(fd, EVIOCGABS(ABS_Y), &dev[ndev].ay); }
+        else if (is_pad) {
+            dev[ndev].pad = 1;
+            if (BIT(absb, ABS_X)) ioctl(fd, EVIOCGABS(ABS_X), &dev[ndev].sx);
+            if (BIT(absb, ABS_Y)) ioctl(fd, EVIOCGABS(ABS_Y), &dev[ndev].sy);
+        }
         char name[80] = "?"; ioctl(fd, EVIOCGNAME(sizeof name), name);
-        fprintf(stderr, "plat: input %s: %s%s\n", p, name, is_abs ? " (touch/pointer)" : "");
+        fprintf(stderr, "plat: input %s: %s%s\n", p, name, is_abs ? " (touch/pointer)" : is_pad ? " (gamepad)" : "");
         ndev++;
     }
     closedir(d);
@@ -239,7 +247,34 @@ static void scan_inputs(void) {
 
 /* keyboard key -> button. Arrows = d-pad; Enter/Space/X = A; Esc/Backspace/Z = B; Delete/S = X; Insert/A = Y;
    PgUp/Q/Shift+Tab = L1; PgDn/W/Tab = R1; Home = L2; End = R2; Ctrl+Enter/F5 = START; F1/` = SELECT; F10/Menu/Power = MENU */
+/* gamepad buttons, by position (south = A, east = B, west = X, north = Y), in every mode */
+static int map_pad(int code) {
+    switch (code) {
+    case BTN_DPAD_UP: return K_UP; case BTN_DPAD_DOWN: return K_DOWN; case BTN_DPAD_LEFT: return K_LEFT; case BTN_DPAD_RIGHT: return K_RIGHT;
+    case BTN_SOUTH: return K_A; case BTN_EAST: return K_B; case BTN_WEST: return K_X; case BTN_NORTH: return K_Y;
+    case BTN_TL: return K_L1; case BTN_TR: return K_R1; case BTN_TL2: return K_L2; case BTN_TR2: return K_R2;
+    case BTN_START: return K_START; case BTN_SELECT: return K_SELECT;
+    /* old-style USB pads (SNES/PS look-alikes) number their buttons instead: the usual order */
+    case BTN_TRIGGER: return K_Y; case BTN_THUMB: return K_B; case BTN_THUMB2: return K_A; case BTN_TOP: return K_X;
+    case BTN_TOP2: return K_L1; case BTN_PINKIE: return K_R1; case BTN_BASE: return K_L2; case BTN_BASE2: return K_R2;
+    case BTN_BASE3: return K_SELECT; case BTN_BASE4: return K_START;
+    default: return 0;
+    }
+}
 static int map_key(int code) {
+    if (code >= BTN_JOYSTICK && code < BTN_DIGI) return map_pad(code);
+    if (code >= BTN_DPAD_UP && code <= BTN_DPAD_RIGHT) return map_pad(code);
+    if (text_mode == 4) {   /* a game: the usual emulator keys. Z X A S = the four face buttons, Q W E R = shoulders */
+        switch (code) {
+        case KEY_UP: return K_UP; case KEY_DOWN: return K_DOWN; case KEY_LEFT: return K_LEFT; case KEY_RIGHT: return K_RIGHT;
+        case KEY_Z: case KEY_SPACE: return K_A; case KEY_X: return K_B; case KEY_A: return K_X; case KEY_S: return K_Y;
+        case KEY_Q: return K_L1; case KEY_W: return K_R1; case KEY_E: return K_L2; case KEY_R: return K_R2;
+        case KEY_ENTER: case KEY_KPENTER: return K_START;
+        case KEY_RIGHTSHIFT: case KEY_BACKSPACE: case KEY_F1: return K_SELECT;
+        case KEY_ESC: case KEY_F10: case KEY_MENU: case KEY_COMPOSE: case KEY_POWER: return K_MENU;
+        default: return 0;
+        }
+    }
     if (text_mode == 2) {   /* a text editor: only navigation keys are buttons */
         switch (code) {
         case KEY_UP: return K_UP; case KEY_DOWN: return K_DOWN; case KEY_LEFT: return K_LEFT; case KEY_RIGHT: return K_RIGHT;
@@ -332,7 +367,35 @@ static void read_inputs(void) {
             if (n <= 0) break;
             for (int k = 0; k < (int)(n / (ssize_t)sizeof ev[0]); k++) {
                 struct input_event *e = &ev[k];
-                if (e->type == EV_ABS && dev[i].abs) {
+                if (dev[i].pad && e->value && (e->type == EV_KEY || (e->type == EV_ABS && (e->code == ABS_HAT0X || e->code == ABS_HAT0Y)))) ui_keynames = 0;
+                else if (!dev[i].pad && !dev[i].abs && e->type == EV_KEY && e->value == 1) ui_keynames = keynames_default;
+                if (e->type == EV_ABS && dev[i].pad) {
+                    int v = e->value, bit_neg, bit_pos;   /* bits: 1 up, 2 down, 4 left, 8 right */
+                    if (e->code == ABS_HAT0X || e->code == ABS_HAT0Y) {
+                        int *h = &dev[i].hat; int y = e->code == ABS_HAT0Y;
+                        bit_neg = y ? 1 : 4; bit_pos = y ? 2 : 8;
+                        *h &= ~(bit_neg | bit_pos); if (v < 0) *h |= bit_neg; else if (v > 0) *h |= bit_pos;
+                    } else if (e->code == ABS_X || e->code == ABS_Y) {
+                        struct input_absinfo *a = e->code == ABS_X ? &dev[i].sx : &dev[i].sy;
+                        int y = e->code == ABS_Y; bit_neg = y ? 1 : 4; bit_pos = y ? 2 : 8;
+                        int mid = (a->minimum + a->maximum) / 2, half = (a->maximum - a->minimum) / 2;
+                        if (half <= 0) continue;
+                        int pct = (v - mid) * 100 / half, *st = &dev[i].stick;
+                        int held = *st & (bit_neg | bit_pos);
+                        int on = held ? 35 : 55;   /* a little hysteresis */
+                        *st &= ~(bit_neg | bit_pos);
+                        if (pct <= -on) *st |= bit_neg; else if (pct >= on) *st |= bit_pos;
+                    } else continue;
+                    int nd = dev[i].hat | dev[i].stick, od = dev[i].dirs; dev[i].dirs = nd;
+                    static const int K4[4] = { K_UP, K_DOWN, K_LEFT, K_RIGHT };
+                    for (int b = 0; b < 4; b++) {
+                        if (((od ^ nd) >> b & 1) == 0) continue;
+                        int dn = nd >> b & 1;
+                        push_key(K4[b], dn);
+                        if (dn) { rep_key = K4[b]; rep_code = 0; rep_next = mono() + rep_delay / 1000.0; }
+                        else if (rep_key == K4[b]) rep_key = 0;
+                    }
+                } else if (e->type == EV_ABS && dev[i].abs) {
                     if (e->code == ABS_X) dev[i].x = scale_abs(e->value, &dev[i].ax, SW);
                     else if (e->code == ABS_Y) dev[i].y = scale_abs(e->value, &dev[i].ay, SH);
                 } else if (e->type == EV_KEY && dev[i].abs && (e->code == BTN_TOUCH || e->code == BTN_LEFT || e->code == BTN_STYLUS)) {
@@ -346,6 +409,10 @@ static void read_inputs(void) {
                     if (c == KEY_LEFTCTRL || c == KEY_RIGHTCTRL) mod_ctrl = e->value != 0;
                     if (c == KEY_LEFTALT || c == KEY_RIGHTALT) mod_alt = e->value != 0;
                     /* the Windows key: tap = home screen, Win+1..9 = that running app, Win+Tab = the next one */
+                    if (c == BTN_MODE && dev[i].pad) {   /* a gamepad's home/guide button: the Windows key */
+                        if (e->value == 1) { if (can_minimize()) minimize_req = 1; else push_press(K_MENU); }
+                        continue;
+                    }
                     if (c == KEY_LEFTMETA || c == KEY_RIGHTMETA) {
                         if (e->value == 1) { win_down = 1; win_combo = 0; }
                         else if (e->value == 0) { if (win_down && !win_combo && can_minimize()) minimize_req = 1; win_down = 0; }
@@ -374,7 +441,7 @@ static void read_inputs(void) {
                             if (c == KEY_LEFTSHIFT || c == KEY_RIGHTSHIFT || c == KEY_LEFTCTRL || c == KEY_RIGHTCTRL || c == KEY_LEFTALT || c == KEY_RIGHTALT || c == KEY_CAPSLOCK) continue;
                             push_press(sym); rep_key = sym; rep_code = c; rep_next = mono() + rep_delay / 1000.0; continue;
                         }
-                        if (text_mode && !mod_ctrl && !mod_alt) {
+                        if (text_mode && text_mode != 4 && !mod_ctrl && !mod_alt) {
                             int ch = key_char(c, mod_shift);
                             if (text_mode == 2) {
                                 if (c == KEY_SPACE) ch = ' ';
@@ -426,7 +493,9 @@ static void headless_keys(void) {
         int x = atoi(tok + 2); const char *c = strchr(tok + 2, ':'); int y = c ? atoi(c + 1) : 0;
         tap(x, y); return;
     }
-    for (unsigned i = 0; i < sizeof M / sizeof M[0]; i++) if (!strcmp(tok, M[i].n)) push_press(M[i].k);
+    int hold = !strncmp(tok, "HOLD:", 5), rel = !strncmp(tok, "REL:", 4);   /* HOLD:RIGHT ... REL:RIGHT keeps a button down */
+    const char *nm = hold ? tok + 5 : rel ? tok + 4 : tok;
+    for (unsigned i = 0; i < sizeof M / sizeof M[0]; i++) if (!strcmp(nm, M[i].n)) { if (hold) push_key(M[i].k, 1); else if (rel) push_key(M[i].k, 0); else push_press(M[i].k); }
 }
 
 /* ======================= SDL 1.2 API ======================= */
@@ -449,7 +518,7 @@ int SDL_InitSubSystem(Uint32 f) { (void)f; return 0; }
 void SDL_Quit(void) { if (getenv("OKOS") && !getenv("OKOS_TEXT_AFTER")) handoff = 1; SDL_CloseAudio(); kms_close(); tty_restore(); handoff = 0; for (int i = 0; i < ndev; i++) close(dev[i].fd); ndev = 0; }
 
 SDL_Surface *SDL_SetVideoMode(int w, int h, int bpp, Uint32 flags) {
-    ui_keynames = !getenv("OKOS_BUTTONS");   /* a laptop keyboard: name its keys in the hints */
+    ui_keynames = keynames_default = !getenv("OKOS_BUTTONS");   /* a laptop keyboard: name its keys in the hints */
     ui_task_icons = plat_task_icons;
     task_register();
     (void)bpp; (void)flags;
@@ -602,6 +671,8 @@ static void go_foreground(void) {
 }
 void plat_pip(int on) { if (pip_on != !!on) { pip_on = !!on; task_write(); if (!on) pip_unlink(); } }
 int plat_background(void) { return bg; }
+void plat_go_home(void) { if (can_minimize()) minimize_req = 1; }
+int plat_pads(void) { int n = 0; for (int i = 0; i < ndev; i++) n += dev[i].pad; return n; }
 
 /* the small picture a background app shares: header (magic, w, h, seq) + pixels */
 #define PIP_MAGIC 0x6f6b7069u
