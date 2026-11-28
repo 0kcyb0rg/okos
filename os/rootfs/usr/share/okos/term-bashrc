@@ -3,4 +3,4 @@
 cd ~
 export PATH="$HOME/.local/bin:$PATH"
 PS1='\[\033[1;31m\]\u\[\033[0m\]@\[\033[1;36m\]\h\[\033[0m\] \[\033[33m\]\w\[\033[0m\] \$ '
-printf '\033[1;31m  okOS terminal\033[0m   \033[2mtype "exit" to go back home  -  "claude" starts Claude Code\033[0m\n\n'
+printf '\033[2m"exit" goes back home  -  "claude" starts Claude Code\033[0m\n\n'

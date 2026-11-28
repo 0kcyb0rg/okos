@@ -59,6 +59,8 @@ void ui_text_center(int cx, int y, const char *s, int dim);
 void ui_text_color(int x, int y, const char *s, uint32_t c, int maxch);
 void ui_laptop(int x, int y, int scale, int mood, double t);   /* okOS's mascot (24 x 26 units) */
 extern int ui_mascot_style;   /* 0 = the TV (ArchiveTV), 1 = the laptop (okOS and its own apps) */
+extern int (*ui_task_icons)(const char **icons, int max);   /* okOS: other running apps' icon sprites, for the header */
+extern int ui_keynames;       /* 1 = show keyboard keys (Enter, Esc, Tab...) in the hints instead of the handheld's buttons */
 
 /* sprites: pixel art stored as colour roles (see ui.c), editable with the Pixel app */
 #define UI_MAXFRAMES 24

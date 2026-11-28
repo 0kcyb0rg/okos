@@ -269,6 +269,23 @@ void ui_bg(double t) {
         }
 }
 static int header_still = 0;
+/* the other running apps' icons, left of the header's right pill (okOS); returns the space used */
+int (*ui_task_icons)(const char **icons, int max) = 0;
+static int last_tasks_w;
+static int header_tasks(int right_x) {
+    last_tasks_w = 0;
+    if (!ui_task_icons) return 0;
+    const char *ic[6]; int n = ui_task_icons(ic, 6), x = right_x, used = 0;
+    for (int i = 0; i < n; i++) {
+        USprite *s = ui_sprite_find(ic[i]); if (!s) s = ui_sprite_find("app-default"); if (!s) continue;
+        int w = s->w + 6; x -= w + 3; used += w + 3;
+        pill(x, 14, w, 16, NAVY);
+        ui_sprite_draw(s, 0, x + 3, 15 + (14 - s->h) / 2, 1, TEXT, 0);
+        B = T;
+    }
+    last_tasks_w = used;
+    return used;
+}
 void ui_header(const char *title, const char *right, double t, int mood) {
     B = T;
     for (int i = 0; i < 7; i++) { int x0 = i * UW / 7, x1 = (i + 1) * UW / 7; R(x0, 0, x1 - x0, 4, TH->bars[i]); }
@@ -278,20 +295,32 @@ void ui_header(const char *title, const char *right, double t, int mood) {
     if (header_still) mascot(10, 7, 1, mood, 1.0);   /* still on the download screen (fixed time: no blink, no bounce) */
     else mascot(10, 7 + ((int)(t * 3) & 1), 1, mood, t);   /* dances on the menus */
     int rw = right && *right ? txtw(right, 16) + 10 : 0;
-    txt_pop(40, 14, title, TEXT, YELLOWL, (UW - 52 - rw - 8) / 8);
+    int tw = header_tasks(UW - 12 - rw - (rw ? 4 : 0));
+    txt_pop(40, 14, title, TEXT, YELLOWL, (UW - 52 - rw - tw - 8) / 8);
     if (rw) {
         int px = UW - 12 - rw;
         pill(px, 14, rw, 16, NAVY);
         txt(px + 5, 14, right, MINT, 16);
     }
 }
-static void button_icon(int x, int y, const char *k, int *w) {
+int ui_keynames = 0;   /* 1 = a laptop: show the keyboard key instead of the handheld button */
+static const char *key_label(const char *k) {
+    if (!ui_keynames) return k;
+    static const struct { const char *b, *key; } M[] = {
+        { "A", "Enter" }, { "B", "Esc" }, { "L/R", "Tab" }, { "L", "Shift+Tab" }, { "R", "Tab" }, { "L1", "Shift+Tab" }, { "R1", "Tab" },
+        { "L2/R2", "Home/End" }, { "L2", "Home" }, { "R2", "End" }, { "START", "Ctrl+Enter" }, { "SELECT", "F1" }, { "MENU", "F10" },
+    };
+    for (unsigned i = 0; i < sizeof M / sizeof M[0]; i++) if (!strcmp(k, M[i].b)) return M[i].key;
+    return k;
+}
+static void button_icon(int x, int y, const char *k0, int *w) {
     uint32_t c = LAV, tc = PILLTX;
-    if (!strcmp(k, "A")) c = PINK;
+    const char *k = key_label(k0);
+    if (!strcmp(k0, "A")) c = PINK;
     if (TH->anim == 0 && TH->outline == C(15,56,15)) tc = C(155,188,15);
-    else if (!strcmp(k, "B")) { c = YELLOW; tc = NAVY; }
-    else if (!strcmp(k, "X")) c = SKY;
-    else if (!strcmp(k, "Y")) c = TEAL;
+    else if (!strcmp(k0, "B")) { c = YELLOW; tc = NAVY; }
+    else if (!strcmp(k0, "X")) c = SKY;
+    else if (!strcmp(k0, "Y")) c = TEAL;
     int n = (int)strlen(k);
     if (n == 1) {
         R(x + 3, y, 8, 14, NAVY); R(x + 1, y + 1, 12, 12, NAVY); R(x, y + 3, 14, 8, NAVY);
@@ -340,7 +369,9 @@ void ui_footer(const char *hints) {
             button_icon(x, y + 1, tok, &w);
             { int k = ui_key_from_name(tok); if (k) ui_hit(x - 2, y - 3, w + 4 + txtw(colon + 1, 20) + 8, 21, 0, 0, 0, 0, k); }
             x += w + 4;
-            x += txt(x, y, colon + 1, INK, 20) + 12;
+            const char *lab = colon + 1;
+            if (ui_keynames && !strcmp(lab, "Tab") && (!strcmp(tok, "L/R") || !strcmp(tok, "L") || !strcmp(tok, "R"))) lab = "Next tab";
+            x += txt(x, y, lab, INK, 20) + 12;
         } else x += txt(x, y, tok, INK, 30) + 12;
         if (x > UW - 20 - bw) break;
     }
@@ -587,7 +618,7 @@ void ui_header_tabs(const char *const *tabs, int n, int sel, const char *right, 
     if (ui_nhits) ui_nhits--;   /* on the home screen the TV isn't a back button */
     B = T;
     int x = 37;
-    int avail = UW - 10 - x - (right && *right ? txtw(right, 16) + 14 : 0);
+    int avail = UW - 10 - x - (right && *right ? txtw(right, 16) + 14 : 0) - last_tasks_w;
     int total = 0;
 #define TABW(i) (tabs[i][0] == 1 || tabs[i][0] == 2 ? 14 : txtw(tabs[i], 8) + 5)
     for (int i = 0; i < n; i++) total += TABW(i);

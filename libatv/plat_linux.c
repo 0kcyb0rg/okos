@@ -10,6 +10,8 @@
 #include "ui.h"
 #include <termios.h>
 #include <sys/mman.h>
+#include <sys/stat.h>
+#include <signal.h>
 #include <linux/input.h>
 #include <linux/kd.h>
 #include <linux/vt.h>
@@ -42,7 +44,14 @@ static int uk_to_k(int uk) {
 /* ======================= tty: keep the console quiet while we own the screen ======================= */
 static int tty_fd = -1, tty_kbmode = -1, tty_ok = 0;
 static struct termios tty_saved;
-static int handoff = 0;   /* 1 = another okOS program takes the screen next: keep the picture, no console text in between */
+static int handoff = 0;
+static int bg;                      /* running in the background (see "task switching" below) */
+static volatile sig_atomic_t want_quit;
+static int minimize_req;
+static uint32_t *bgbuf;
+static int can_minimize(void);
+static void task_register(void);
+static int plat_task_icons(const char **icons, int max);   /* 1 = another okOS program takes the screen next: keep the picture, no console text in between */
 static void tty_restore(void) {
     if (!tty_ok) return;
     if (tty_kbmode >= 0) ioctl(tty_fd, KDSKBMODE, tty_kbmode);
@@ -253,10 +262,11 @@ static int map_key(int code) {
     switch (code) {
     case KEY_UP: return K_UP; case KEY_DOWN: return K_DOWN; case KEY_LEFT: return K_LEFT; case KEY_RIGHT: return K_RIGHT;
     case KEY_ENTER: case KEY_KPENTER: return mod_ctrl || mod_shift ? K_START : K_A;
-    case KEY_SPACE: case KEY_X: case BTN_SOUTH: return K_A;
-    case KEY_ESC: case KEY_BACKSPACE: case KEY_Z: case BTN_EAST: case KEY_BACK: return K_B;
-    case KEY_DELETE: case KEY_S: case BTN_WEST: return K_X;
-    case KEY_INSERT: case KEY_A: case BTN_NORTH: return K_Y;
+    /* the letters match the buttons the hints name: X is X, Y is Y (and A/B work too) */
+    case KEY_SPACE: case KEY_A: case BTN_SOUTH: return K_A;
+    case KEY_ESC: case KEY_BACKSPACE: case KEY_B: case BTN_EAST: case KEY_BACK: return K_B;
+    case KEY_X: case KEY_DELETE: case BTN_WEST: return K_X;
+    case KEY_Y: case KEY_INSERT: case BTN_NORTH: return K_Y;
     case KEY_PAGEUP: case KEY_Q: case BTN_TL: return K_L1;
     case KEY_PAGEDOWN: case KEY_W: case BTN_TR: return K_R1;
     case KEY_TAB: return mod_shift ? K_L1 : K_R1;
@@ -334,12 +344,21 @@ static void read_inputs(void) {
                     if (c == KEY_LEFTCTRL || c == KEY_RIGHTCTRL) mod_ctrl = e->value != 0;
                     if (c == KEY_LEFTALT || c == KEY_RIGHTALT) mod_alt = e->value != 0;
                     if (e->value == 2) continue;                    /* our own repeat, like SDL 1.2 */
-                    if (e->value == 0 && (rep_key & K_TEXT) && c == rep_code) rep_key = 0;   /* a typed letter let go */
+                    if (e->value == 0 && (rep_key & (K_TEXT | K_TERMKEY)) && c == rep_code) rep_key = 0;   /* a typed key let go */
+                    if (text_mode == 3 && e->value == 0) continue;
                     if (e->value == 1) {
-                        if ((mod_ctrl && c == KEY_Q) || (mod_alt && c == KEY_F4)) { push_quit(); continue; }
+                        if (((mod_ctrl && c == KEY_Q) && text_mode != 3) || (mod_alt && c == KEY_F4)) { push_quit(); continue; }
                         sys_key(c);
                         if (c == KEY_SYSRQ || c == KEY_F12) { plat_screenshot(); continue; }
+                        if ((c == KEY_LEFTMETA || c == KEY_RIGHTMETA || (mod_ctrl && c == KEY_ESC)) && can_minimize()) { minimize_req = 1; continue; }
                         if (text_mode == 2 && mod_ctrl && c == KEY_S) { push_press(K_START); continue; }
+                        if (text_mode == 3) {   /* a terminal: everything goes to the program inside */
+                            int ch = (!mod_ctrl && !mod_alt) ? key_char(c, mod_shift) : 0;
+                            if (c == KEY_SPACE && !mod_ctrl && !mod_alt) ch = ' ';
+                            int sym = ch ? (K_TEXT | ch) : (K_TERMKEY | (mod_shift ? KM_SHIFT : 0) | (mod_ctrl ? KM_CTRL : 0) | (mod_alt ? KM_ALT : 0) | (c & 0xFFF));
+                            if (c == KEY_LEFTSHIFT || c == KEY_RIGHTSHIFT || c == KEY_LEFTCTRL || c == KEY_RIGHTCTRL || c == KEY_LEFTALT || c == KEY_RIGHTALT || c == KEY_CAPSLOCK) continue;
+                            push_press(sym); rep_key = sym; rep_code = c; rep_next = mono() + rep_delay / 1000.0; continue;
+                        }
                         if (text_mode && !mod_ctrl && !mod_alt) {
                             int ch = key_char(c, mod_shift);
                             if (text_mode == 2) {
@@ -365,7 +384,7 @@ static void read_inputs(void) {
     if (rep_key && rep_delay > 0) {
         double t = mono();
         if (t >= rep_next) { push_key(rep_key, 1); rep_next = t + (rep_int > 0 ? rep_int : 50) / 1000.0; }
-    } else if (rep_key && (rep_key & K_TEXT)) rep_key = 0;
+    } else if (rep_key && (rep_key & (K_TEXT | K_TERMKEY))) rep_key = 0;
 }
 
 /* headless scripted keys */
@@ -382,6 +401,8 @@ static void headless_keys(void) {
     if (!strcmp(tok, "QUIT")) { push_quit(); return; }
     if (!strcmp(tok, "WAIT")) return;
     if (!strcmp(tok, "SHOT")) { plat_screenshot(); return; }
+    if (!strcmp(tok, "BG")) { if (can_minimize()) minimize_req = 1; return; }   /* step into the background */
+    if (!strncmp(tok, "RAW:", 4)) { push_press(K_TERMKEY | (atoi(tok + 4) & 0xFFF)); return; }   /* a terminal key by Linux key code */
     if (!strcmp(tok, "NL")) { push_press(K_TEXT | '\n'); return; }
     if (!strcmp(tok, "BS")) { push_press(K_TEXT | 8); return; }
     if (tok[0] == 'C' && tok[1] == ':') { for (const char *q = tok + 2; *q; q++) push_press(K_TEXT | (*q == '_' ? ' ' : (unsigned char)*q)); return; }   /* C:text types it */
@@ -393,7 +414,11 @@ static void headless_keys(void) {
 }
 
 /* ======================= SDL 1.2 API ======================= */
-static void on_signal(int s) { tty_restore(); kms_close(); signal(s, SIG_DFL); raise(s); }
+static void task_unregister(void);
+static void on_signal(int s) {
+    if (s == SIGTERM && bg) { want_quit = 1; return; }   /* in the background: quit the app's own way */
+    tty_restore(); kms_close(); task_unregister(); signal(s, SIG_DFL); raise(s);
+}
 int SDL_Init(Uint32 f) {
     headless = getenv("ATV_HEADLESS") != 0;
     if (headless) { hk_list = getenv("ATV_KEYS"); const char *d = getenv("ATV_KEYDELAY"); if (d) hk_delay = atoi(d); hk_next = mono() + 1.0; }
@@ -408,6 +433,9 @@ int SDL_InitSubSystem(Uint32 f) { (void)f; return 0; }
 void SDL_Quit(void) { if (getenv("OKOS") && !getenv("OKOS_TEXT_AFTER")) handoff = 1; SDL_CloseAudio(); kms_close(); tty_restore(); handoff = 0; for (int i = 0; i < ndev; i++) close(dev[i].fd); ndev = 0; }
 
 SDL_Surface *SDL_SetVideoMode(int w, int h, int bpp, Uint32 flags) {
+    ui_keynames = !getenv("OKOS_BUTTONS");   /* a laptop keyboard: name its keys in the hints */
+    ui_task_icons = plat_task_icons;
+    task_register();
     (void)bpp; (void)flags;
     if (drm_fd < 0 && !shadow) {
         if (headless) {
@@ -425,6 +453,7 @@ SDL_Surface *SDL_SetVideoMode(int w, int h, int bpp, Uint32 flags) {
     return &surf;
 }
 int SDL_LockSurface(SDL_Surface *s) {
+    if (bg) { s->pixels = bgbuf; s->pitch = SW * 4; return 0; }
     if (headless) return 0;
     if (flip_pending) wait_flip();
     s->pixels = fb[fb_cur ^ 1].map; s->pitch = (int)fb[fb_cur ^ 1].pitch;
@@ -498,6 +527,158 @@ static void shot_feedback(uint8_t *base, int pitch) {
         }
     }
 }
+
+/* ======================= running in the background (okOS task switching) ======================= */
+/* An app launched by okos-home (OKOS_TASK_LABEL set) can step aside with the Windows key or Ctrl+Esc:
+   it lets go of the screen and keys but keeps running (and playing sound), and okos-home takes over.
+   Running apps are listed in /tmp/okos-tasks-<uid>/<pid> ("label\nicon\nstate\npip\n"), which every
+   okOS screen reads for the icons in its header. A background app can also share a small picture
+   (picture in picture): /dev/shm/okos-pip-<pid>, which every foreground app draws in its corner. */
+static int pip_on = 0;
+static volatile sig_atomic_t want_fg = 0;
+static char task_path[160];
+static double bg_last_flip;
+static void task_dir(char *d, size_t cap) { snprintf(d, cap, "/tmp/okos-tasks-%d", (int)getuid()); }
+static void task_write(void) {
+    if (!task_path[0]) return;
+    char tmp[200]; snprintf(tmp, sizeof tmp, "%s.tmp", task_path);
+    FILE *f = fopen(tmp, "w"); if (!f) return;
+    const char *l = getenv("OKOS_TASK_LABEL"), *i = getenv("OKOS_TASK_ICON");
+    fprintf(f, "%s\n%s\n%s\n%d\n", l ? l : "App", i && *i ? i : "app-default", bg ? "bg" : "fg", bg && pip_on);
+    fclose(f); rename(tmp, task_path);
+}
+static void pip_unlink(void) { char n[64]; snprintf(n, sizeof n, "/okos-pip-%d", (int)getpid()); shm_unlink(n); }
+static void task_unregister(void) { if (task_path[0]) { unlink(task_path); task_path[0] = 0; } pip_unlink(); }
+static void on_usr2(int s) { (void)s; want_fg = 1; }
+static void task_register(void) {
+    if (task_path[0] || !getenv("OKOS_TASK_LABEL")) return;
+    char d[64]; task_dir(d, sizeof d); mkdir(d, 0700);
+    snprintf(task_path, sizeof task_path, "%s/%d", d, (int)getpid());
+    task_write();
+    atexit(task_unregister);
+    signal(SIGUSR2, on_usr2);
+}
+static int can_minimize(void) {
+    const char *hp = getenv("OKOS_HOME_PID");
+    return task_path[0] && hp && atoi(hp) == (int)getppid();
+}
+static void go_background(void) {
+    if (bg) return;
+    handoff = 1;
+    if (!headless) kms_close();
+    tty_restore();
+    handoff = 0;
+    for (int i = 0; i < ndev; i++) close(dev[i].fd);
+    ndev = 0; rep_key = 0; mod_shift = mod_ctrl = mod_alt = 0; eq_r = eq_w = 0;
+    if (!bgbuf) bgbuf = calloc((size_t)SW * SH, 4);
+    surf.pixels = bgbuf; surf.pitch = SW * 4;
+    bg = 1; task_write();
+    fprintf(stderr, "plat: stepping aside (running in the background)\n");
+    kill(getppid(), SIGUSR1);
+}
+static void go_foreground(void) {
+    want_fg = 0;
+    tty_setup();
+    if (!headless) { if (kms_open() < 0) fprintf(stderr, "plat: could not take the screen back\n"); scan_inputs(); }
+    bg = 0; task_write(); eq_r = eq_w = 0;
+    surf.pixels = headless ? (void *)shadow : fb[fb_cur ^ 1].map; surf.pitch = headless ? SW * 4 : (int)fb[0].pitch;
+    fprintf(stderr, "plat: back on screen\n");
+}
+void plat_pip(int on) { if (pip_on != !!on) { pip_on = !!on; task_write(); if (!on) pip_unlink(); } }
+int plat_background(void) { return bg; }
+
+/* the small picture a background app shares: header (magic, w, h, seq) + pixels */
+#define PIP_MAGIC 0x6f6b7069u
+static void pip_write(void) {
+    static int fd = -1; static uint32_t *map; static size_t mapsz; static uint32_t seq;
+    int pw = SW / 4, ph = SH / 4;
+    size_t sz = 16 + (size_t)pw * ph * 4;
+    if (fd < 0) {
+        char n[64]; snprintf(n, sizeof n, "/okos-pip-%d", (int)getpid());
+        fd = shm_open(n, O_CREAT | O_RDWR, 0600); if (fd < 0) return;
+        if (ftruncate(fd, (off_t)sz)) {}
+        map = mmap(0, sz, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0); if (map == MAP_FAILED) { map = 0; return; }
+        mapsz = sz;
+    }
+    if (!map || mapsz != sz) return;
+    uint32_t *o = map + 4;
+    for (int y = 0; y < ph; y++) {
+        const uint32_t *r0 = bgbuf + (size_t)(y * 4 + 1) * SW, *r1 = bgbuf + (size_t)(y * 4 + 2) * SW;
+        for (int x = 0; x < pw; x++) {   /* average of 4 pixels from the middle of each 4x4 block */
+            uint32_t a = r0[x * 4 + 1], b = r0[x * 4 + 2], c2 = r1[x * 4 + 1], d = r1[x * 4 + 2];
+            uint32_t rr = ((a >> 16 & 255) + (b >> 16 & 255) + (c2 >> 16 & 255) + (d >> 16 & 255)) >> 2;
+            uint32_t gg = ((a >> 8 & 255) + (b >> 8 & 255) + (c2 >> 8 & 255) + (d >> 8 & 255)) >> 2;
+            uint32_t bb = ((a & 255) + (b & 255) + (c2 & 255) + (d & 255)) >> 2;
+            o[(size_t)y * pw + x] = rr << 16 | gg << 8 | bb;
+        }
+    }
+    map[1] = (uint32_t)pw; map[2] = (uint32_t)ph; map[3] = ++seq; map[0] = PIP_MAGIC;
+}
+
+/* the other running apps, for the header icons and the picture in picture (cached for half a second) */
+typedef struct { int pid, bg, pip; char label[64], icon[48]; } Task;
+static Task tasks_c[8]; static int ntasks_c; static double tasks_at = -10;
+static void tasks_scan(void) {
+    double t = mono(); if (t - tasks_at < 0.5) return; tasks_at = t;
+    ntasks_c = 0;
+    char d[64]; task_dir(d, sizeof d);
+    DIR *dir = opendir(d); if (!dir) return;
+    struct dirent *e;
+    while ((e = readdir(dir)) && ntasks_c < 8) {
+        int pid = atoi(e->d_name); if (pid <= 0 || strchr(e->d_name, '.')) continue;
+        char p[200]; snprintf(p, sizeof p, "%s/%s", d, e->d_name);
+        if (kill(pid, 0) != 0 && errno == ESRCH) { unlink(p); continue; }
+        if (pid == (int)getpid()) continue;
+        FILE *f = fopen(p, "r"); if (!f) continue;
+        Task *k = &tasks_c[ntasks_c]; memset(k, 0, sizeof *k); k->pid = pid;
+        char st[16] = "", pp[8] = "0";
+        if (fgets(k->label, sizeof k->label, f) && fgets(k->icon, sizeof k->icon, f) && fgets(st, sizeof st, f)) {
+            if (!fgets(pp, sizeof pp, f)) pp[0] = '0';
+            k->label[strcspn(k->label, "\n")] = 0; k->icon[strcspn(k->icon, "\n")] = 0;
+            k->bg = !strncmp(st, "bg", 2); k->pip = atoi(pp);
+            ntasks_c++;
+        }
+        fclose(f);
+    }
+    closedir(dir);
+}
+static int plat_task_icons(const char **icons, int max) {
+    tasks_scan();
+    int n = 0;
+    for (int i = 0; i < ntasks_c && n < max; i++) icons[n++] = tasks_c[i].icon;
+    return n;
+}
+/* draws the background app's small picture in the bottom-right corner */
+static void pip_composite(uint8_t *base, int pitch) {
+    tasks_scan();
+    int pid = 0; for (int i = 0; i < ntasks_c; i++) if (tasks_c[i].bg && tasks_c[i].pip) { pid = tasks_c[i].pid; break; }
+    static int mpid = 0, fd = -1; static uint32_t *map; static size_t mapsz;
+    if (pid != mpid) {
+        if (map) munmap(map, mapsz);
+        if (fd >= 0) close(fd);
+        map = 0; fd = -1; mpid = pid;
+        if (pid) {
+            char n[64]; snprintf(n, sizeof n, "/okos-pip-%d", pid);
+            fd = shm_open(n, O_RDONLY, 0);
+            struct stat st;
+            if (fd >= 0 && fstat(fd, &st) == 0 && st.st_size > 16) { mapsz = (size_t)st.st_size; map = mmap(0, mapsz, PROT_READ, MAP_SHARED, fd, 0); if (map == MAP_FAILED) map = 0; }
+            if (!map) mpid = 0;   /* not shared yet: try again next time */
+        }
+    }
+    if (!map || map[0] != PIP_MAGIC) return;
+    int pw = (int)map[1], ph = (int)map[2];
+    if (pw <= 0 || ph <= 0 || 16 + (size_t)pw * ph * 4 > mapsz || pw > SW / 2 || ph > SH / 2) return;
+    int s = SH >= 700 ? 3 : 2;
+    int x0 = SW - pw - 12 * s, y0 = SH - ph - 34 * s;
+    const uint32_t *src = map + 4;
+    for (int y = -3; y < ph + 3; y++) {
+        int py = y0 + y; if (py < 0 || py >= SH) continue;
+        uint32_t *row = (uint32_t *)(base + (size_t)py * pitch);
+        if (y < 0 || y >= ph) { for (int x = -3; x < pw + 3; x++) { int px = x0 + x; if (px >= 0 && px < SW) row[px] = (y == -3 || y == ph + 2) ? 0x1a1a2e : 0xfff4e0; } continue; }
+        row[x0 - 3] = row[x0 + pw + 2] = 0x1a1a2e; row[x0 - 2] = row[x0 - 1] = row[x0 + pw] = row[x0 + pw + 1] = 0xfff4e0;
+        memcpy(row + x0, src + (size_t)y * pw, (size_t)pw * 4);
+    }
+}
 /* ======================= battery ======================= */
 /* percent of the first battery (-1 = none); *discharging is set. Cached for 10 s.
    OKOS_FAKE_BAT="8,Discharging" pretends, for testing. */
@@ -556,8 +737,16 @@ static void battery_badge(uint8_t *base, int pitch) {
 int SDL_Flip(SDL_Surface *s) {
     (void)s;
     ui_hits_commit();
-    if (headless) { battery_badge((uint8_t *)shadow, SW * 4); shot_feedback((uint8_t *)shadow, SW * 4); }
-    else if (fb[fb_cur ^ 1].map) { battery_badge(fb[fb_cur ^ 1].map, (int)fb[fb_cur ^ 1].pitch); shot_feedback(fb[fb_cur ^ 1].map, (int)fb[fb_cur ^ 1].pitch); }
+    if (bg) {   /* nobody sees this frame; share a small copy if asked, and keep to about 60 a second */
+        if (pip_on && bgbuf) pip_write();
+        double t = mono(), wait = 1.0 / 60 - (t - bg_last_flip);
+        if (wait > 0) usleep((useconds_t)(wait * 1e6));
+        bg_last_flip = mono();
+        if (want_fg) go_foreground();
+        return 0;
+    }
+    if (headless) { pip_composite((uint8_t *)shadow, SW * 4); battery_badge((uint8_t *)shadow, SW * 4); shot_feedback((uint8_t *)shadow, SW * 4); }
+    else if (fb[fb_cur ^ 1].map) { pip_composite(fb[fb_cur ^ 1].map, (int)fb[fb_cur ^ 1].pitch); battery_badge(fb[fb_cur ^ 1].map, (int)fb[fb_cur ^ 1].pitch); shot_feedback(fb[fb_cur ^ 1].map, (int)fb[fb_cur ^ 1].pitch); }
     if (headless) {
         const char *shot = getenv("ATV_SHOT");
         if (shot) {
@@ -579,7 +768,13 @@ int SDL_Flip(SDL_Surface *s) {
     return 0;
 }
 int SDL_PollEvent(SDL_Event *e) {
+    if (bg) {
+        if (want_quit) { memset(e, 0, sizeof *e); e->type = SDL_QUIT; return 1; }
+        if (!want_fg) return 0;
+        go_foreground();
+    }
     if (eq_r == eq_w) { if (headless) headless_keys(); else read_inputs(); }
+    if (minimize_req) { minimize_req = 0; go_background(); return 0; }
     if (eq_r == eq_w) return 0;
     *e = evq[eq_r]; eq_r = (eq_r + 1) % EQ;
     return 1;

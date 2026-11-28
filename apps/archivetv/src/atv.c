@@ -1317,7 +1317,19 @@ static void stream_update(double t) {
     ui_osd_avail = frac >= 1 || PL.dur <= 0 ? -1 : frac;
 }
 /* Plays a local file (streaming = it is still downloading). Returns when it ends or the user stops it. */
+static int play_file_inner2(const char *path, const char *key, const char *title_utf8, Dl *stream);
+/* on okOS, a video keeps playing in a small picture if ArchiveTV steps into the background */
 static int play_file_inner(const char *path, const char *key, const char *title_utf8, Dl *stream) {
+#ifdef ATV_LINUX
+    plat_pip(1);
+    int r = play_file_inner2(path, key, title_utf8, stream);
+    plat_pip(0);
+    return r;
+#else
+    return play_file_inner2(path, key, title_utf8, stream);
+#endif
+}
+static int play_file_inner2(const char *path, const char *key, const char *title_utf8, Dl *stream) {
     int streaming = stream != 0;
     char title[120]; l1(title, sizeof title, title_utf8);
     message_m("ArchiveTV", "Warming up...", title, MOOD_WOW, 0);

@@ -14,25 +14,26 @@ It's a live system: nothing is installed, and anything you download goes to RAM 
 
 ## Controls
 
-Every app gets the Miyoo's buttons from the keyboard. Taps on the touchscreen press the button that a row, tab or footer hint stands for.
+Every app gets the Miyoo's buttons from the keyboard, and on the laptop the hint bar at the bottom names the actual keys ("Enter Open", "Esc Back", "Tab Next tab"). Taps on the touchscreen press the button that a row, tab or footer hint stands for.
 
 | Button | Keys |
 |---|---|
 | D-pad | Arrow keys |
-| A | Enter, Space, X |
-| B | Esc, Backspace, Z |
-| X | Delete, S |
-| Y | Insert, A |
-| L / R (tabs) | PgUp / PgDn, Q / W, Shift+Tab / Tab |
+| A | Enter, Space, A |
+| B | Esc, Backspace, B |
+| X | X, Delete |
+| Y | Y, Insert |
+| L / R (tabs) | Shift+Tab / Tab, PgUp / PgDn, Q / W |
 | L2 / R2 | Home / End |
 | START | Ctrl+Enter, F5 |
 | SELECT (theme) | F1, \` |
 | MENU (power) | F10, Menu key, power button |
+| Home screen (app keeps running) | Windows key, Ctrl+Esc |
 
 - In search boxes and password fields a real keyboard types directly.
 - Touch: tap = press, long press = Y (save), swipe up/down = scroll, swipe left/right = page or seek. Tapping the TV in the corner goes back.
 - Volume and brightness keys work everywhere. Ctrl+Q quits an app.
-- **PrtSc or F12 takes a screenshot** in any okOS app: the screen flashes, a little camera shows in the corner, and the picture lands in `~/Pictures/Screenshots` (open it in Files). The Terminal is the one exception, since it isn't drawn by okOS.
+- **PrtSc or F12 takes a screenshot** in any okOS app: the screen flashes, a little camera shows in the corner, and the picture lands in `~/Pictures/Screenshots` (open it in Files). It works in the Terminal too.
 
 ## Apps
 
@@ -51,8 +52,8 @@ Every app gets the Miyoo's buttons from the keyboard. Taps on the touchscreen pr
   - The list shows each note by its first line, newest first. A opens, X deletes (to the trash), and the top row starts a new note.
   - In a note: type away. Arrows move, Home/End go to the line's start/end, PgUp/PgDn page, Ctrl+S saves, Esc saves and goes back. F10 opens a menu with an on-screen keyboard (for typing by touch), Delete and Theme. Notes also save by themselves every few seconds.
   - Files can open any text file in Notes ("Edit in Notes" in the X menu). Notes are plain UTF-8 `.txt` files; the font only has Western European letters, so other scripts show as `?`.
-- **Terminal**: a full-screen shell in the theme's colours and the m5x7 font, with DejaVu Sans Mono for symbols m5x7 doesn't have. Type `exit` to go back home.
-- **Claude**: opens the terminal and starts Claude Code. The first time, it installs Claude Code with the official installer (`curl -fsSL https://claude.ai/install.sh | bash`), which needs Wi-Fi and a Pro/Max/Team/Enterprise or Console account. Officially Claude Code wants 4 GB+ RAM and the P1630 has 2 GB, so the installed system gets 2 GB of swap to help. If it won't run well, use Remote login from your Mac instead.
+- **Terminal**: a shell in an okOS window (`okos-term`): the same header, frame and colours as every other app, the m5x7 font, box drawing for text interfaces, and DejaVu Sans Mono for symbols m5x7 doesn't have. Ctrl+= / Ctrl+- change the text size (remembered), Shift+PgUp / PgDn scroll back, and `exit` goes back home. It's a real terminal (xterm-256color, true colour), built on libvterm.
+- **Claude**: opens the okOS terminal and starts Claude Code; press the Windows key and it keeps working while you do something else. The first time, it installs Claude Code with the official installer (`curl -fsSL https://claude.ai/install.sh | bash`), which needs Wi-Fi and a Pro/Max/Team/Enterprise or Console account. Officially Claude Code wants 4 GB+ RAM and the P1630 has 2 GB, so the installed system gets 2 GB of swap to help. If it won't run well, use Remote login from your Mac instead.
 - **Pixel**: edits okOS's pixel art, meaning the laptop mascot (every mood and frame), ArchiveTV's TV, and the gear and star icons.
   - Each pixel is a colour role (outline, pink, screen, feet…), not a fixed colour, so one drawing works in all four themes. The right side previews the frame in Cute, Night, Game Boy and Plain at once.
   - Keys: A paints (hold A and move to draw), X erases, B picks the colour under the cursor, Y undoes. L/R change colour and L2/R2 change frame. SELECT paints on all frames at once, which is handy for the body or the feet. START saves. Tapping a pixel or a swatch works too.
@@ -69,6 +70,13 @@ Every app gets the Miyoo's buttons from the keyboard. Taps on the touchscreen pr
   - **Closing the lid:** Sleeps (the default) or Keeps running, for music with the lid shut.
 
 Each app row has a small icon. Icons are sprites named `app-<folder>` (for example `app-radio`), so you can redraw them in Pixel. An app can pick a different one with `"sprite": "name"` in its config.json; apps without one get `app-default`.
+
+### Apps that keep running
+
+- Press the **Windows key** (or **Ctrl+Esc**) in any app to go to the home screen while the app keeps running: Radio keeps playing, Claude keeps working, a download keeps going.
+- Running apps show as small icons at the top right of every screen, and at the top of the Apps list on the home screen. Enter brings one back (so does opening it again); X stops it.
+- **Picture in picture:** leave ArchiveTV while a video plays and it keeps playing in a small window in the bottom-right corner of every screen, sound included.
+- Sound from several apps mixes (ALSA dmix), so menu sounds still work while the radio plays.
 
 ### Updating okOS
 
