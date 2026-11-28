@@ -5,7 +5,7 @@
 # Runs on Ubuntu 24.04 (x86-64) as root. Needs internet access to archive.ubuntu.com.
 # Work files go to $WORK (default /var/tmp/okos-build).
 set -euo pipefail
-VERSION=0.10.0
+VERSION=0.11.0
 HERE=$(cd "$(dirname "$0")" && pwd)
 WORK=${WORK:-/var/tmp/okos-build}
 OUT=${OUT:-$HERE/out}
@@ -103,6 +103,17 @@ umounts() { for m in sys proc dev/pts dev; do umount -l "$ROOT/$m" 2>/dev/null |
 configure() {
     say "okOS"
     mounts
+    # packages added to os/packages.txt since the rootfs was made
+    MISSING=""
+    for p in $(grep -v '^#' "$HERE/os/packages.txt" | grep -v '^linux-' | xargs); do
+        chroot "$ROOT" dpkg-query -W -f='${Status}' "$p" 2>/dev/null | grep -q "ok installed" || MISSING="$MISSING $p"
+    done
+    if [ -n "$MISSING" ]; then
+        say "adding packages:$MISSING"
+        chroot "$ROOT" apt-get update
+        DEBIAN_FRONTEND=noninteractive chroot "$ROOT" apt-get install -y --no-install-recommends $MISSING
+        chroot "$ROOT" apt-get clean
+    fi
     cp -a "$HERE/os/rootfs/." "$ROOT/"
     chmod 440 "$ROOT/etc/sudoers.d/okos"
     # the user (casper's live session uses the same name)

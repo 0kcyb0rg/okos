@@ -29,6 +29,10 @@ pciutils
 usbutils
 zstd
 openssh-server
+openssh-client
+avahi-daemon
+avahi-utils
+libnss-mdns
 grub-pc-bin
 grub-efi-amd64-bin
 grub2-common

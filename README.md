@@ -29,6 +29,8 @@ Every app gets the Miyoo's buttons from the keyboard, and on the laptop the hint
 | SELECT (theme) | F1, \` |
 | MENU (power) | F10, Menu key, power button |
 | Home screen (app keeps running) | Windows key, Ctrl+Esc |
+| Switch to running app 1, 2, 3… | Windows key + 1, 2, 3… |
+| Next running app | Windows key + Tab, Alt+Tab |
 
 - In search boxes and password fields a real keyboard types directly.
 - Touch: tap = press, long press = Y (save), swipe up/down = scroll, swipe left/right = page or seek. Tapping the TV in the corner goes back.
@@ -53,7 +55,8 @@ Every app gets the Miyoo's buttons from the keyboard, and on the laptop the hint
   - In a note: type away. Arrows move, Home/End go to the line's start/end, PgUp/PgDn page, Ctrl+S saves, Esc saves and goes back. F10 opens a menu with an on-screen keyboard (for typing by touch), Delete and Theme. Notes also save by themselves every few seconds.
   - Files can open any text file in Notes ("Edit in Notes" in the X menu). Notes are plain UTF-8 `.txt` files; the font only has Western European letters, so other scripts show as `?`.
 - **Terminal**: a shell in an okOS window (`okos-term`): the same header, frame and colours as every other app, the m5x7 font, box drawing for text interfaces, and DejaVu Sans Mono for symbols m5x7 doesn't have. Ctrl+= / Ctrl+- change the text size (remembered), Shift+PgUp / PgDn scroll back, and `exit` goes back home. It's a real terminal (xterm-256color, true colour), built on libvterm.
-- **Claude**: opens the okOS terminal and starts Claude Code; press the Windows key and it keeps working while you do something else. The first time, it installs Claude Code with the official installer (`curl -fsSL https://claude.ai/install.sh | bash`), which needs Wi-Fi and a Pro/Max/Team/Enterprise or Console account. Officially Claude Code wants 4 GB+ RAM and the P1630 has 2 GB, so the installed system gets 2 GB of swap to help. If it won't run well, use Remote login from your Mac instead.
+- **Claude**: opens the okOS terminal and starts Claude Code; press the Windows key and it keeps working while you do something else.
+  - Claude Code's program needs a processor with AVX (about 2011 or newer). The P1630's Core 2 Duo doesn't have it, so on computers like that the Claude app runs Claude Code **on your Mac over SSH** and shows it here. The first time, it asks for the Mac's name and your user name there, makes a key, and asks for your Mac password once (`ssh-copy-id`). On the Mac, turn on System Settings → General → Sharing → Remote Login, and install Claude Code there. The choice is kept in `~/.config/okos/claude-remote`; delete it to set up again. The first time, it installs Claude Code with the official installer (`curl -fsSL https://claude.ai/install.sh | bash`), which needs Wi-Fi and a Pro/Max/Team/Enterprise or Console account. Officially Claude Code wants 4 GB+ RAM and the P1630 has 2 GB, so the installed system gets 2 GB of swap to help. If it won't run well, use Remote login from your Mac instead.
 - **Pixel**: edits okOS's pixel art, meaning the laptop mascot (every mood and frame), ArchiveTV's TV, and the gear and star icons.
   - Each pixel is a colour role (outline, pink, screen, feet…), not a fixed colour, so one drawing works in all four themes. The right side previews the frame in Cute, Night, Game Boy and Plain at once.
   - Keys: A paints (hold A and move to draw), X erases, B picks the colour under the cursor, Y undoes. L/R change colour and L2/R2 change frame. SELECT paints on all frames at once, which is handy for the body or the feet. START saves. Tapping a pixel or a swatch works too.
@@ -74,7 +77,8 @@ Each app row has a small icon. Icons are sprites named `app-<folder>` (for examp
 ### Apps that keep running
 
 - Press the **Windows key** (or **Ctrl+Esc**) in any app to go to the home screen while the app keeps running: Radio keeps playing, Claude keeps working, a download keeps going.
-- Running apps show as small icons at the top right of every screen, and at the top of the Apps list on the home screen. Enter brings one back (so does opening it again); X stops it.
+- Running apps show as small numbered icons at the top right of every screen (the one you're in is highlighted), and at the top of the Apps list on the home screen. Enter brings one back (so does opening it again); X stops it.
+- **Jumping between them:** Windows key + 1, 2, 3… goes straight to that app, from anywhere. Windows key + Tab (or Alt+Tab) goes to the next one, and after the last one, to the home screen.
 - **Picture in picture:** leave ArchiveTV while a video plays and it keeps playing in a small window in the bottom-right corner of every screen, sound included.
 - Sound from several apps mixes (ALSA dmix), so menu sounds still work while the radio plays.
 

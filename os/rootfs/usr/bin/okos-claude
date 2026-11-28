@@ -1,13 +1,76 @@
 #!/bin/bash
-# okos-claude - starts Claude Code in the okOS terminal; installs it the first time (needs Wi-Fi).
+# okos-claude - Claude Code in the okOS terminal.
+#
+# Claude Code's program needs a processor with AVX (roughly 2011 or newer). Older ones, like the
+# Core 2 Duo in the Fujitsu P1630, can't run it, so there okOS runs Claude Code on another computer
+# you own (your Mac) over SSH and shows it here: it looks and works the same, the Mac does the work.
+# The other computer is remembered in ~/.config/okos/claude-remote ("user@host").
 export PATH="$HOME/.local/bin:$PATH"
-printf '\033[1;31m  Claude\033[0m on okOS\n\n'
+REMOTE_CFG="$HOME/.config/okos/claude-remote"
+mkdir -p "$HOME/.config/okos"
+dim() { printf '\033[2m%s\033[0m\n' "$*"; }
+title() { printf '\033[1;31m  Claude\033[0m on okOS\n\n'; }
+pause() { echo; read -rp "Press Enter to go back."; }
+
+remote_run() {   # Claude Code on the other computer, shown here
+    local target; target=$(cat "$REMOTE_CFG")
+    dim "Claude Code is running on $target (Ctrl+C or /exit to leave)."
+    echo
+    # a login shell over there, so its PATH has claude (~/.local/bin or Homebrew)
+    ssh -t -o ConnectTimeout=10 -o ServerAliveInterval=30 "$target" \
+        'cd ~ 2>/dev/null; exec "${SHELL:-/bin/zsh}" -lic "claude"'
+    code=$?
+    if [ $code -ne 0 ] && [ $code -ne 130 ]; then
+        echo
+        echo "That didn't work (code $code). Is the other computer awake, on the same Wi-Fi, with Remote Login on?"
+        echo "To set it up again: rm ~/.config/okos/claude-remote, then open Claude again."
+        pause
+    fi
+}
+
+remote_setup() {
+    echo "This computer's processor is too old for Claude Code (it needs AVX)."
+    echo "But Claude Code can run on your Mac and show up right here, over Wi-Fi."
+    echo
+    echo "On the Mac, once:"
+    echo "  1. System Settings > General > Sharing: turn on Remote Login."
+    echo "  2. Install Claude Code there and sign in (run 'claude' once in Terminal)."
+    echo
+    local def_host="" def_user="${OKOS_MAC_USER:-}"
+    command -v avahi-browse >/dev/null 2>&1 && def_host=$(avahi-browse -rtp _ssh._tcp 2>/dev/null | awk -F';' '/^=/ && $3=="IPv4" {print $7; exit}')
+    read -rp "The Mac's name or address${def_host:+ [$def_host]}: " host; host=${host:-$def_host}
+    [ -n "$host" ] || { echo "No name given."; pause; exit 1; }
+    case "$host" in *.*|*:*) ;; *) host="$host.local" ;; esac
+    read -rp "Your user name on the Mac${def_user:+ [$def_user]}: " user; user=${user:-$def_user}
+    [ -n "$user" ] || { echo "No user name given."; pause; exit 1; }
+    [ -f "$HOME/.ssh/id_ed25519" ] || { mkdir -p "$HOME/.ssh"; chmod 700 "$HOME/.ssh"; ssh-keygen -q -t ed25519 -N "" -C "okos@$(hostname)" -f "$HOME/.ssh/id_ed25519"; }
+    echo
+    echo "Now the Mac asks for your Mac password, once, so okOS can sign in by itself from then on."
+    if ! ssh-copy-id -o ConnectTimeout=10 -i "$HOME/.ssh/id_ed25519.pub" "$user@$host"; then
+        echo
+        echo "Couldn't reach $user@$host. Check that Remote Login is on and both are on the same Wi-Fi."
+        echo "(You can also type the Mac's IP address, from System Settings > Wi-Fi > Details.)"
+        pause; exit 1
+    fi
+    echo "$user@$host" > "$REMOTE_CFG"
+    echo
+    echo "All set. From now on Claude opens straight onto the Mac."
+    sleep 2
+}
+
+title
+if ! grep -qw avx /proc/cpuinfo; then   # too old for the Claude Code program: use another computer
+    [ -s "$REMOTE_CFG" ] || remote_setup
+    [ -s "$REMOTE_CFG" ] && remote_run
+    exit 0
+fi
+
 if ! command -v claude >/dev/null 2>&1; then
     echo "Claude Code isn't installed yet. Installing it now (this needs Wi-Fi)..."
     echo
     if ! curl -fsSL https://claude.ai/install.sh | bash; then
         echo; echo "The install didn't work. Is the Wi-Fi on? (Settings > Wi-Fi on the home screen)"
-        read -rp "Press Enter to go back."; exit 1
+        pause; exit 1
     fi
     hash -r
     echo
@@ -23,9 +86,5 @@ code=$?
 if [ $code -ne 0 ]; then
     echo
     echo "Claude Code stopped (code $code)."
-    if [ $code -eq 132 ] || [ $code -eq 134 ]; then
-        echo "This processor may be too old for it. You can still use Claude Code on your Mac:"
-        echo "turn on Settings > Remote login here, then run the ssh line it shows on the Mac."
-    fi
-    read -rp "Press Enter to go back."
+    pause
 fi

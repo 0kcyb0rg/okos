@@ -270,18 +270,20 @@ void ui_bg(double t) {
 }
 static int header_still = 0;
 /* the other running apps' icons, left of the header's right pill (okOS); returns the space used */
-int (*ui_task_icons)(const char **icons, int max) = 0;
+int (*ui_task_icons)(const char **icons, int max, int *cur) = 0;
 static int last_tasks_w;
 static int header_tasks(int right_x) {
     last_tasks_w = 0;
     if (!ui_task_icons) return 0;
-    const char *ic[6]; int n = ui_task_icons(ic, 6), x = right_x, used = 0;
-    for (int i = 0; i < n; i++) {
+    const char *ic[6]; int cur = -1, n = ui_task_icons(ic, 6, &cur), x = right_x, used = 0;
+    for (int i = n - 1; i >= 0; i--) {   /* right to left, so they read 1, 2, 3 */
         USprite *s = ui_sprite_find(ic[i]); if (!s) s = ui_sprite_find("app-default"); if (!s) continue;
-        int w = s->w + 6; x -= w + 3; used += w + 3;
-        pill(x, 14, w, 16, NAVY);
+        char num[4]; snprintf(num, sizeof num, "%d", i + 1);
+        int nw = txtw(num, 16), w = s->w + 9 + nw; x -= w + 3; used += w + 3;
+        pill(x, 14, w, 16, i == cur ? LAV : NAVY);
         ui_sprite_draw(s, 0, x + 3, 15 + (14 - s->h) / 2, 1, TEXT, 0);
         B = T;
+        txt(x + s->w + 5, 14, num, i == cur ? PILLTX : MINT, 16);
     }
     last_tasks_w = used;
     return used;

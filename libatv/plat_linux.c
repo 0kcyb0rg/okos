@@ -47,11 +47,13 @@ static struct termios tty_saved;
 static int handoff = 0;
 static int bg;                      /* running in the background (see "task switching" below) */
 static volatile sig_atomic_t want_quit;
-static int minimize_req;
+static int minimize_req, win_down, win_combo, switch_req;   /* switch_req: 1..9 = that app, -1 = the next one */
+static int switch_pid = -1;   /* for okos-home: the app it should bring forward (0 = stay home) */
 static uint32_t *bgbuf;
 static int can_minimize(void);
 static void task_register(void);
-static int plat_task_icons(const char **icons, int max);   /* 1 = another okOS program takes the screen next: keep the picture, no console text in between */
+static int plat_task_icons(const char **icons, int max, int *cur);
+static void do_switch(int req);   /* 1 = another okOS program takes the screen next: keep the picture, no console text in between */
 static void tty_restore(void) {
     if (!tty_ok) return;
     if (tty_kbmode >= 0) ioctl(tty_fd, KDSKBMODE, tty_kbmode);
@@ -343,6 +345,19 @@ static void read_inputs(void) {
                     if (c == KEY_LEFTSHIFT || c == KEY_RIGHTSHIFT) mod_shift = e->value != 0;
                     if (c == KEY_LEFTCTRL || c == KEY_RIGHTCTRL) mod_ctrl = e->value != 0;
                     if (c == KEY_LEFTALT || c == KEY_RIGHTALT) mod_alt = e->value != 0;
+                    /* the Windows key: tap = home screen, Win+1..9 = that running app, Win+Tab = the next one */
+                    if (c == KEY_LEFTMETA || c == KEY_RIGHTMETA) {
+                        if (e->value == 1) { win_down = 1; win_combo = 0; }
+                        else if (e->value == 0) { if (win_down && !win_combo && can_minimize()) minimize_req = 1; win_down = 0; }
+                        continue;
+                    }
+                    if (e->value == 1 && win_down) {
+                        win_combo = 1;
+                        if (c >= KEY_1 && c <= KEY_9) switch_req = c - KEY_1 + 1;
+                        else if (c == KEY_TAB) switch_req = -1;
+                        continue;
+                    }
+                    if (e->value == 1 && mod_alt && c == KEY_TAB) { switch_req = -1; continue; }   /* Alt+Tab too */
                     if (e->value == 2) continue;                    /* our own repeat, like SDL 1.2 */
                     if (e->value == 0 && (rep_key & (K_TEXT | K_TERMKEY)) && c == rep_code) rep_key = 0;   /* a typed key let go */
                     if (text_mode == 3 && e->value == 0) continue;
@@ -350,7 +365,7 @@ static void read_inputs(void) {
                         if (((mod_ctrl && c == KEY_Q) && text_mode != 3) || (mod_alt && c == KEY_F4)) { push_quit(); continue; }
                         sys_key(c);
                         if (c == KEY_SYSRQ || c == KEY_F12) { plat_screenshot(); continue; }
-                        if ((c == KEY_LEFTMETA || c == KEY_RIGHTMETA || (mod_ctrl && c == KEY_ESC)) && can_minimize()) { minimize_req = 1; continue; }
+                        if (mod_ctrl && c == KEY_ESC && can_minimize()) { minimize_req = 1; continue; }
                         if (text_mode == 2 && mod_ctrl && c == KEY_S) { push_press(K_START); continue; }
                         if (text_mode == 3) {   /* a terminal: everything goes to the program inside */
                             int ch = (!mod_ctrl && !mod_alt) ? key_char(c, mod_shift) : 0;
@@ -402,6 +417,7 @@ static void headless_keys(void) {
     if (!strcmp(tok, "WAIT")) return;
     if (!strcmp(tok, "SHOT")) { plat_screenshot(); return; }
     if (!strcmp(tok, "BG")) { if (can_minimize()) minimize_req = 1; return; }   /* step into the background */
+    if (!strncmp(tok, "SW", 2)) { switch_req = tok[2] ? atoi(tok + 2) : -1; return; }   /* SW1..SW9: Win+number, SW: Win+Tab */
     if (!strncmp(tok, "RAW:", 4)) { push_press(K_TERMKEY | (atoi(tok + 4) & 0xFFF)); return; }   /* a terminal key by Linux key code */
     if (!strcmp(tok, "NL")) { push_press(K_TEXT | '\n'); return; }
     if (!strcmp(tok, "BS")) { push_press(K_TEXT | 8); return; }
@@ -628,7 +644,6 @@ static void tasks_scan(void) {
         int pid = atoi(e->d_name); if (pid <= 0 || strchr(e->d_name, '.')) continue;
         char p[200]; snprintf(p, sizeof p, "%s/%s", d, e->d_name);
         if (kill(pid, 0) != 0 && errno == ESRCH) { unlink(p); continue; }
-        if (pid == (int)getpid()) continue;
         FILE *f = fopen(p, "r"); if (!f) continue;
         Task *k = &tasks_c[ntasks_c]; memset(k, 0, sizeof *k); k->pid = pid;
         char st[16] = "", pp[8] = "0";
@@ -641,17 +656,36 @@ static void tasks_scan(void) {
         fclose(f);
     }
     closedir(dir);
+    for (int i = 1; i < ntasks_c; i++) for (int j = i; j > 0 && tasks_c[j].pid < tasks_c[j - 1].pid; j--) { Task tmp = tasks_c[j]; tasks_c[j] = tasks_c[j - 1]; tasks_c[j - 1] = tmp; }   /* oldest first: Win+1 is the first */
 }
-static int plat_task_icons(const char **icons, int max) {
+static int plat_task_icons(const char **icons, int max, int *cur) {
     tasks_scan();
-    int n = 0;
-    for (int i = 0; i < ntasks_c && n < max; i++) icons[n++] = tasks_c[i].icon;
+    int n = 0; *cur = -1;
+    for (int i = 0; i < ntasks_c && n < max; i++) { if (tasks_c[i].pid == (int)getpid()) *cur = n; icons[n++] = tasks_c[i].icon; }
     return n;
+}
+int plat_take_switch(void) { int p = switch_pid; switch_pid = -1; return p; }
+/* Win+number / Win+Tab: in an app, step aside and ask okos-home to bring that app forward;
+   in okos-home itself, hand it the pid (K_SWITCH) */
+static void do_switch(int req) {
+    tasks_at = -10; tasks_scan();
+    int self = -1; for (int i = 0; i < ntasks_c; i++) if (tasks_c[i].pid == (int)getpid()) self = i;
+    int target;   /* index into tasks_c, or -1 for the home screen */
+    if (req > 0) { if (req > ntasks_c) return; target = req - 1; }
+    else target = self + 1 < ntasks_c ? self + 1 : -1;   /* the next one; after the last comes home */
+    if (target >= 0 && target == self) return;
+    int pid = target >= 0 ? tasks_c[target].pid : 0;
+    if (task_path[0]) {
+        if (!can_minimize()) return;
+        char d[64], p[96]; task_dir(d, sizeof d); snprintf(p, sizeof p, "%s/switch", d);
+        FILE *f = fopen(p, "w"); if (f) { fprintf(f, "%d\n", pid); fclose(f); }
+        minimize_req = 1;
+    } else if (getenv("OKOS_IS_HOME") && pid > 0) { switch_pid = pid; push_press(K_SWITCH); }
 }
 /* draws the background app's small picture in the bottom-right corner */
 static void pip_composite(uint8_t *base, int pitch) {
     tasks_scan();
-    int pid = 0; for (int i = 0; i < ntasks_c; i++) if (tasks_c[i].bg && tasks_c[i].pip) { pid = tasks_c[i].pid; break; }
+    int pid = 0; for (int i = 0; i < ntasks_c; i++) if (tasks_c[i].bg && tasks_c[i].pip && tasks_c[i].pid != (int)getpid()) { pid = tasks_c[i].pid; break; }
     static int mpid = 0, fd = -1; static uint32_t *map; static size_t mapsz;
     if (pid != mpid) {
         if (map) munmap(map, mapsz);
@@ -774,6 +808,7 @@ int SDL_PollEvent(SDL_Event *e) {
         go_foreground();
     }
     if (eq_r == eq_w) { if (headless) headless_keys(); else read_inputs(); }
+    if (switch_req) { int r = switch_req; switch_req = 0; do_switch(r); }
     if (minimize_req) { minimize_req = 0; go_background(); return 0; }
     if (eq_r == eq_w) return 0;
     *e = evq[eq_r]; eq_r = (eq_r + 1) % EQ;

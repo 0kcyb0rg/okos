@@ -82,12 +82,14 @@ int plat_resume(void);            /* ...and take them back */
 int plat_battery(int *discharging);  /* first battery's percent, -1 if none */
 void plat_screenshot(void);          /* PrtSc / F12: saves ~/Pictures/Screenshots/okOS <time>.png */
 void plat_pip(int on);               /* 1 = when this app steps into the background, share a small picture (video) */
-int plat_background(void);           /* 1 = running in the background (nobody sees the frames) */
+int plat_background(void);
+int plat_take_switch(void);          /* okos-home: the pid that K_SWITCH asked for (-1 = none) */           /* 1 = running in the background (nobody sees the frames) */
 int plat_display_gone(void);      /* the screen we opened disappeared (driver hand-over at boot) */
 void plat_text_mode(int on);      /* 1 = a real keyboard types letters (K_TEXT | char) instead of pressing buttons;
                                     2 = a text editor: Enter, Backspace (8), Delete (127) and Tab come as K_TEXT too, Esc = B, Ctrl+S = START
                                     3 = a terminal: letters as K_TEXT, every other key as K_TERMKEY (Ctrl+Q no longer quits) */
 #define K_TEXT 0x10000
+#define K_SWITCH 0x40000   /* okos-home only: Win+number/Win+Tab picked a running app; plat_take_switch() says which */
 #define K_TERMKEY 0x20000      /* text mode 3 (a terminal): K_TERMKEY | KM_* modifiers | Linux key code, for keys that aren't plain letters */
 #define KM_SHIFT 0x1000
 #define KM_CTRL 0x2000

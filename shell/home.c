@@ -10,7 +10,7 @@
 #include "ui.h"
 
 #define OS_NAME "okOS"
-#define OS_VERSION "0.10.0"
+#define OS_VERSION "0.11.0"
 /* the installed okOS version: /etc/os-release follows okos-update; OS_VERSION is the fallback */
 static const char *os_version(void) {
     static char v[32];
@@ -341,12 +341,7 @@ static int wait_child(pid_t pid) {
         usleep(20000);
     }
 }
-static int after_child(pid_t pid, int r, const char *label, const char *icon, const char *dir) {
-    if (r == -2) {   /* it's still running, in the background */
-        int i = task_find(label); if (i >= 0) task_forget(i);
-        if (ntasks < 8) { Task *k = &tasks[ntasks++]; memset(k, 0, sizeof *k); k->pid = pid;
-            snprintf(k->label, sizeof k->label, "%s", label); snprintf(k->icon, sizeof k->icon, "%s", icon ? icon : "app-default"); snprintf(k->dir, sizeof k->dir, "%s", dir ? dir : ""); }
-    } else { int i = -1; for (int j = 0; j < ntasks; j++) if (tasks[j].pid == pid) i = j; if (i >= 0) task_forget(i); }
+static int after_child_resume(int r) {
     if (access("/tmp/okos-restart-home", F_OK) == 0) { unlink("/tmp/okos-restart-home"); settings_save(); exit(0); }   /* Files installed an okOS update */
     if (plat_resume() < 0) logf_("could not take the screen back");
     audio_start();
@@ -354,6 +349,17 @@ static int after_child(pid_t pid, int r, const char *label, const char *icon, co
     ui_set_theme(g_theme);
     return r;
 }
+static int after_child(pid_t pid, int r, const char *label, const char *icon, const char *dir) {
+    if (r == -2) {   /* it's still running, in the background */
+        int i = -1; for (int j = 0; j < ntasks; j++) if (tasks[j].pid == pid) i = j;
+        if (i >= 0) return after_child_resume(r);   /* already on the list (it was brought back, then stepped aside again) */
+        if (ntasks < 8) { Task *k = &tasks[ntasks++]; memset(k, 0, sizeof *k); k->pid = pid;
+            snprintf(k->label, sizeof k->label, "%s", label); snprintf(k->icon, sizeof k->icon, "%s", icon ? icon : "app-default"); snprintf(k->dir, sizeof k->dir, "%s", dir ? dir : ""); }
+        for (int a = 1; a < ntasks; a++) for (int b = a; b > 0 && tasks[b].pid < tasks[b - 1].pid; b--) { Task tmp = tasks[b]; tasks[b] = tasks[b - 1]; tasks[b - 1] = tmp; }   /* oldest first, like the header */
+    } else { int i = -1; for (int j = 0; j < ntasks; j++) if (tasks[j].pid == pid) i = j; if (i >= 0) task_forget(i); }
+    return after_child_resume(r);
+}
+static void follow_switch(void);
 /* hands everything to a child program and waits for it (or for it to step into the background) */
 static int run_app_task(const char *dir, const char *cmd, const char *logname, const char *icon) {
     audio_stop();
@@ -374,13 +380,36 @@ static int run_app_task(const char *dir, const char *cmd, const char *logname, c
             setenv("OKOS_HOME_PID", hp, 1); setenv("OKOS_TASK_LABEL", logname, 1); setenv("OKOS_TASK_ICON", icon, 1);
         }
         signal(SIGUSR1, SIG_DFL);
+        unsetenv("OKOS_IS_HOME");
         execl("/bin/sh", "sh", "-c", cmd, (char *)0);
         _exit(127);
     }
     int r = pid > 0 ? wait_child(pid) : -1;
-    return after_child(pid, r, logname, icon, dir);
+    r = after_child(pid, r, logname, icon, dir);
+    if (r == -2) follow_switch();
+    return r;
 }
 static int run_app(const char *dir, const char *cmd, const char *logname) { return run_app_task(dir, cmd, logname, 0); }
+/* an app that stepped aside with Win+number / Win+Tab left the app it wants next in the switch file */
+static int switch_wanted(void) {
+    char p[96]; snprintf(p, sizeof p, "/tmp/okos-tasks-%d/switch", (int)getuid());
+    FILE *f = fopen(p, "r"); if (!f) return -1;
+    int pid = -1; if (fscanf(f, "%d", &pid) != 1) pid = -1; fclose(f); unlink(p);
+    return pid;
+}
+static void task_resume(int i);
+static void follow_switch(void) {
+    for (int hops = 0; hops < 20; hops++) {
+        int pid = switch_wanted(); if (pid <= 0) return;
+        int i = -1; for (int j = 0; j < ntasks; j++) if (tasks[j].pid == pid) i = j;
+        if (i < 0) return;
+        Task k = tasks[i];
+        audio_stop(); plat_suspend(); child_bg_pid = 0;
+        if (kill(k.pid, SIGUSR2) != 0) { task_forget(i); plat_resume(); audio_start(); return; }
+        int r = wait_child(k.pid);
+        after_child(k.pid, r, k.label, k.icon, k.dir);
+    }
+}
 static void task_resume(int i) {
     Task k = tasks[i];
     audio_stop();
@@ -389,6 +418,7 @@ static void task_resume(int i) {
     if (kill(k.pid, SIGUSR2) != 0) { task_forget(i); plat_resume(); audio_start(); return; }
     int r = wait_child(k.pid);
     after_child(k.pid, r, k.label, k.icon, k.dir);
+    if (r == -2) follow_switch();
 }
 static void task_stop(int i) {
     pid_t pid = tasks[i].pid;
@@ -1048,7 +1078,8 @@ static void home(void) {
             tasks_reap();
             if (ntasks != last_ntasks) { sel[1] += ntasks - last_ntasks; if (sel[1] < 0) sel[1] = 0; last_ntasks = ntasks; }   /* stay on the same app */
             for (int i = 0; i < ntasks; i++) {
-                rows[n].main = tasks[i].label; rows[n].side = "running"; rows[n].tone = 1;
+                static char wn[8][16]; snprintf(wn[i], sizeof wn[i], "Win+%d", i + 1);
+                rows[n].main = tasks[i].label; rows[n].side = wn[i]; rows[n].tone = 1;
                 rows[n].icon = ui_sprite_find(tasks[i].icon) ? tasks[i].icon : "app-default"; n++; nrun++;
             }
             for (int i = 0; i < napps; i++) {
@@ -1114,6 +1145,11 @@ static void home(void) {
             if (e.type != SDL_KEYDOWN) continue;
             touched = 1;
             int k = e.key.keysym.sym, s = sel[tb];
+            if (k == K_SWITCH) {
+                int pid = plat_take_switch();
+                for (int j = 0; j < ntasks; j++) if (tasks[j].pid == pid) { task_resume(j); break; }
+                continue;
+            }
             switch (k) {
             case K_UP: if (n) { sel[tb] = (s + n - 1) % n; sfx(SFX_MOVE); sel_t = t; } break;
             case K_DOWN: if (n) { sel[tb] = (s + 1) % n; sfx(SFX_MOVE); sel_t = t; } break;
@@ -1215,6 +1251,7 @@ int main(int argc, char **argv) {
     signal(SIGPIPE, SIG_IGN);
     signal(SIGCHLD, SIG_DFL);
     tasks_setup();
+    setenv("OKOS_IS_HOME", "1", 1);   /* plat hands Win+number to us as K_SWITCH */
     const char *hd = getenv("HOME"); snprintf(home_dir, sizeof home_dir, "%s", hd ? hd : "/tmp");
     snprintf(cfg_dir, sizeof cfg_dir, "%s/.config/okos", home_dir);
     { char p[700]; snprintf(p, sizeof p, "%s/.config", home_dir); mkdir(p, 0755); mkdir(cfg_dir, 0755); }
