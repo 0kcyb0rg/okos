@@ -10,7 +10,7 @@
 #include "ui.h"
 
 #define OS_NAME "okOS"
-#define OS_VERSION "0.12.2"
+#define OS_VERSION "0.12.3"
 /* the installed okOS version: /etc/os-release follows okos-update; OS_VERSION is the fallback */
 static const char *os_version(void) {
     static char v[32];
@@ -966,20 +966,23 @@ static int count_lines(const char *path, const char *prefix) {
 /* ---------------- okOS updates (okos-update: GitHub releases, or a bundle file) ---------------- */
 static char okos_new[32];               /* a newer okOS that's ready to download, "" if none known */
 static long long okos_new_size;
+static volatile int okos_check_now;      /* set when Settings opens: look again soon */
 static void *okos_check_thread(void *a) {
     (void)a;
     for (;;) {
+        okos_check_now = 0;
         char out[256] = ""; char *const args[] = { "okos-update", "check", 0 };
         if (run_cap(args, out, sizeof out) == 0 && !strncmp(out, "UPDATE ", 7)) {
             char v[32] = ""; long long z = 0;
             if (sscanf(out + 7, "%31s %lld", v, &z) >= 1) { snprintf(okos_new, sizeof okos_new, "%s", v); okos_new_size = z; }
         } else if (!strncmp(out, "UPTODATE", 8)) okos_new[0] = 0;
-        sleep(strncmp(out, "OFFLINE", 7) ? 6 * 3600 : 600);   /* offline: try again in 10 minutes */
+        int wait = strncmp(out, "OFFLINE", 7) ? 6 * 3600 : 600;   /* offline: try again in 10 minutes */
+        for (int i = 0; i < wait && !(okos_check_now && i >= 60); i++) sleep(1);   /* Settings opening looks again (at most once a minute) */
     }
     return 0;
 }
 static void okos_check_start(void) {
-    static int started = 0; if (started || is_live()) return; started = 1;
+    static int started = 0; if (started) return; started = 1;
     pthread_t th; if (pthread_create(&th, 0, okos_check_thread, 0) == 0) pthread_detach(th);
 }
 static void restart_home(void) {   /* the session brings the new home screen straight back */
@@ -1034,7 +1037,12 @@ static void system_updates(void) {
             char l1[80], l2[80]; snprintf(l1, sizeof l1, "okOS %s is ready!", v);
             if (z > 0) snprintf(l2, sizeof l2, "Install it now? (%.0f MB, keeps your files)", z / 1e6); else snprintf(l2, sizeof l2, "Install it now? (keeps your files)");
             if (ask("System updates", l1, l2, MOOD_WOW, "A:Install  B:Later")) { if (okos_install(0)) restart_home(); return; }
+            if (is_live()) return;
         }
+    }
+    if (is_live()) {   /* running from the USB stick: Ubuntu's updates would only fill the RAM */
+        sfx(SFX_DONE); ask("System updates", "okOS is up to date.", "(Running from the USB stick: updates last until restart.)", MOOD_HAPPY, "A:OK");
+        return;
     }
     static Job j;
     const char *args[] = { "sudo", "-n", "apt-get", "-q", "update", 0 };
@@ -1165,8 +1173,8 @@ static void home(void) {
             if (t - ssh_t > 3) { ssh_cache = ssh_on(); ssh_t = t; if (ssh_cache) { char ip[48]; my_ip(ip, sizeof ip); snprintf(ssh_side, sizeof ssh_side, "On  %s", ip); } else snprintf(ssh_side, sizeof ssh_side, "Off"); }
             SROW(S_SSH, "Remote login (SSH)", ssh_side, ssh_cache ? 1 : 0);
             if (is_live()) SROW(S_INSTALL, "Install " OS_NAME " on this computer...", "", 4);
-            else { static char upd[48]; if (okos_new[0]) snprintf(upd, sizeof upd, "okOS %s ready", okos_new); else upd[0] = 0;
-                   SROW(S_UPDATES, "System updates...", upd, okos_new[0] ? 1 : 4); }
+            { static char upd[48]; if (okos_new[0]) snprintf(upd, sizeof upd, "okOS %s ready", okos_new); else upd[0] = 0;
+              SROW(S_UPDATES, "System updates...", upd, okos_new[0] ? 1 : 4); }
             SROW(S_ABOUT, "About " OS_NAME, "", 0);
             SROW(S_POWER, "Power...", "", 4);
 #undef SROW
@@ -1196,8 +1204,8 @@ static void home(void) {
             switch (k) {
             case K_UP: if (n) { sel[tb] = (s + n - 1) % n; sfx(SFX_MOVE); sel_t = t; } break;
             case K_DOWN: if (n) { sel[tb] = (s + 1) % n; sfx(SFX_MOVE); sel_t = t; } break;
-            case K_L1: g_tab = (g_tab + 2) % 3; sfx(SFX_TAB); settings_save(); sel_t = t; break;
-            case K_R1: g_tab = (g_tab + 1) % 3; sfx(SFX_TAB); settings_save(); sel_t = t; if (g_tab == 1) apps_scan(); break;
+            case K_L1: g_tab = (g_tab + 2) % 3; sfx(SFX_TAB); settings_save(); sel_t = t; if (g_tab == 0) okos_check_now = 1; break;
+            case K_R1: g_tab = (g_tab + 1) % 3; sfx(SFX_TAB); settings_save(); sel_t = t; if (g_tab == 1) apps_scan(); if (g_tab == 0) okos_check_now = 1; break;
             case K_SELECT: g_theme = (g_theme + 1) % ui_theme_count(); ui_set_theme(g_theme); settings_save(); sfx(SFX_TOGGLE);
                 status = ui_theme_name(g_theme); status_until = t + 1.2; break;
             case K_MENU: power_menu(); break;

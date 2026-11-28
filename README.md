@@ -81,7 +81,7 @@ Every app gets the Miyoo's buttons from the keyboard, and on the laptop the hint
 
 - **Apps**: ArchiveTV, any app in `~/Apps`, and the Console. The Console is a real text terminal on tty2, in the m5x7 font and the current theme's colours. Alt+F1 brings you back.
 - **Wi-Fi**: networks via NetworkManager. A joins (the on-screen keyboard asks for the password), X rescans, and the top row turns Wi-Fi on and off.
-- **⚙ Settings**: theme, menu sounds, volume, brightness, time zone, battery saver, what closing the lid does, Remote login, System updates (installed systems only), About, and power (off, restart, sleep).
+- **⚙ Settings**: theme, menu sounds, volume, brightness, time zone, battery saver, what closing the lid does, Remote login, System updates, About, and power (off, restart, sleep).
   - **Time zone:** pick a region, then a city (type a letter to jump). The clock sets itself over Wi-Fi.
   - **Battery saver:** Off, On battery (the default) or Always. When it's on, the CPU runs slower and the screen dims to 40% at most; the old brightness comes back when it turns off. The row turns green while it's active.
   - **Closing the lid:** Sleeps (the default) or Keeps running, for music with the lid shut.
@@ -104,7 +104,7 @@ When a card or stick is plugged in, a little card (or stick) icon shows at the t
 
 okOS updates itself from this repo's [`updates` branch](https://github.com/0kcyb0rg/okos/tree/updates), separately from Ubuntu's package updates (the repo has to be public for that):
 
-- **Settings → System updates** first looks for a newer okOS. If there is one, it shows the version and size, downloads it, checks it, installs it and restarts the home screen. Your files and settings stay. Then it carries on with Ubuntu's updates as before.
+- **Settings → System updates** first looks for a newer okOS (okOS also looks by itself every few hours, and again whenever you open Settings; "okOS x.y ready" shows next to the row). If there is one, it shows the version and size, downloads it, checks it, installs it and restarts the home screen. Your files and settings stay. Then it carries on with Ubuntu's updates as before.
 - The Settings row says "okOS 0.9.1 ready" on its own when one comes out (it checks every few hours while online).
 - **No internet?** Put `okos-update-<version>.tar.gz` (and its `.sha256`) on a USB stick, open it in Files, press X and choose **Install this okOS update**.
 - From a terminal: `okos-update check`, `sudo okos-update install` or `sudo okos-update install /path/to/okos-update-<version>.tar.gz`.
@@ -115,7 +115,7 @@ okOS updates itself from this repo's [`updates` branch](https://github.com/0kcyb
 
 - **Sleep screen:** after 3 minutes without a key press, the laptop dozes off and drifts around the screen with the time under it. After 10 minutes the backlight turns off. Any key wakes it, and that key does nothing else. This only happens on the home screen, not while an app is open.
 - **Battery:** home warns once when the battery drops to 15% and again at 5%, while unplugged. At 10% or less, a small blinking battery appears in the top-right corner of every okOS screen, apps included.
-- **System updates:** checks Ubuntu for security and bug fixes, says how many there are, and installs them with progress. If a restart is needed, it offers one. The kernel stays at the version okOS was built with, so the boot menu keeps working. On the USB stick this is hidden, since changes there don't last.
+- **System updates:** checks Ubuntu for security and bug fixes, says how many there are, and installs them with progress. If a restart is needed, it offers one. The kernel stays at the version okOS was built with, so the boot menu keeps working. On the USB stick only okOS updates are offered, and they last until you restart, since nothing there is kept.
 
 ### Installing okOS
 
