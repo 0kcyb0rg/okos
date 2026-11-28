@@ -1,6 +1,6 @@
 #!/bin/sh
 # okos-update: updates okOS itself (the home screen, apps, look and system bits), separate from
-# Ubuntu's own package updates. Releases live on GitHub; each one has a small update bundle.
+# Ubuntu's own package updates. Releases live on the GitHub repo's "updates" branch (latest.txt + bundle).
 #
 #   okos-update check             prints "UPDATE <version> <bytes>", "UPTODATE <version>" or "OFFLINE"
 #   okos-update install [file]    (as root) installs the latest release, or a bundle file from a USB stick;
@@ -9,7 +9,7 @@
 # A bundle is okos-update-<version>.tar.gz: root/ (files to put in place), packages.txt (packages it
 # needs), post.sh (run after), version.txt.
 set -u
-URL=${OKOS_UPDATES:-https://github.com/0kcyb0rg/okos/releases/latest/download}
+URL=${OKOS_UPDATES:-https://raw.githubusercontent.com/0kcyb0rg/okos/updates}
 STATUS=/run/okos-update.status
 CACHE=/var/cache/okos-update
 STAGE=/var/lib/okos-update/stage

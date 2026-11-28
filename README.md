@@ -72,14 +72,14 @@ Each app row has a small icon. Icons are sprites named `app-<folder>` (for examp
 
 ### Updating okOS
 
-okOS updates itself from this repo's [GitHub releases](https://github.com/0kcyb0rg/okos/releases), separately from Ubuntu's package updates:
+okOS updates itself from this repo's [`updates` branch](https://github.com/0kcyb0rg/okos/tree/updates), separately from Ubuntu's package updates (the repo has to be public for that):
 
 - **Settings → System updates** first looks for a newer okOS. If there is one, it shows the version and size, downloads it, checks it, installs it and restarts the home screen. Your files and settings stay. Then it carries on with Ubuntu's updates as before.
 - The Settings row says "okOS 0.9.1 ready" on its own when one comes out (it checks every few hours while online).
 - **No internet?** Put `okos-update-<version>.tar.gz` (and its `.sha256`) on a USB stick, open it in Files, press X and choose **Install this okOS update**.
 - From a terminal: `okos-update check`, `sudo okos-update install` or `sudo okos-update install /path/to/okos-update-<version>.tar.gz`.
 
-Each release has the ISO (for new installs), the update bundle (`okos-update-<version>.tar.gz`: okOS's own files, the packages it needs and a small post-install script) and `latest.txt`, which is what installed systems check. `./build_iso.sh image` makes all three in `out/`.
+`./build_iso.sh image` makes the ISO (for new installs), the update bundle (`okos-update-<version>.tar.gz`: okOS's own files, the packages it needs and a small post-install script) and `latest.txt` (what installed systems check) in `out/`. `tools/publish_update.sh` puts the bundle and `latest.txt` on the `updates` branch, which only ever holds the newest one. ISOs are too big for git; attach them to a GitHub release by hand if you want them online.
 
 ### Sleep, battery and updates
 
