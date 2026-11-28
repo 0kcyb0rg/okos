@@ -468,6 +468,14 @@ void ui_message(const char *title, const char *l1, const char *l2, int mood, con
     if (has2) txt_center(UW / 2, top + 106, l2, DIM, 34);
     ui_footer(hints);
 }
+/* a progress bar along the bottom of ui_message's window (0..1) */
+void ui_progress(float f) {
+    if (f < 0) f = 0; if (f > 1) f = 1;
+    int x = 48, w = UW - 96, y = 50 + OY + 150 - 12;
+    ui_rect(x - 1, y - 1, w + 2, 8, ui_color("dim"));
+    ui_rect(x, y, w, 6, ui_color("panel"));
+    ui_rect(x, y, (int)(w * f), 6, ui_color("good"));
+}
 static void fmt_sz(char *d, int cap, long long b) {
     if (b <= 0) snprintf(d, (size_t)cap, "?");
     else if (b < 1024 * 1024) snprintf(d, (size_t)cap, "%dK", (int)(b / 1024));

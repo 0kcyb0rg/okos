@@ -15,6 +15,7 @@ void ui_footer(const char *hints);
 void ui_toast(const char *msg);
 void ui_list(const URow *rows, int n, int sel, int top, int marquee_off, double t, const char *empty);
 void ui_message(const char *title, const char *l1, const char *l2, int mood, const char *hints, double t);
+void ui_progress(float f);   /* after ui_message: a bar along its window's bottom */
 extern double ui_play_at;
 extern int ui_marquee_extra;
 extern double ui_osd_avail;

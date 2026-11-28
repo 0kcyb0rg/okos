@@ -14,6 +14,7 @@
 #include "ui.h"
 #include "libretro.h"
 #include <dlfcn.h>
+#include <sys/statvfs.h>
 
 static int W, H;
 static SDL_Surface *scr;
@@ -156,11 +157,128 @@ static const Sys SYS[] = {
 #define SYS_LINUX NSYS   /* the "system" of Linux games */
 
 /* ---------------- the game list ---------------- */
-typedef struct { char name[128], path[1024], cmd[1024], dir[1024]; int sys; long played; } Game;
+typedef struct { char name[128], path[1024], cmd[1024], dir[1024]; int sys; long played; int drive; } Game;   /* drive: -1 = this computer */
 static Game *games; static int ngames, capgames;
+static int scan_drive = -1;   /* the drive being scanned */
 static Game *add_game(void) {
     if (ngames == capgames) { capgames = capgames ? capgames * 2 : 64; games = realloc(games, sizeof(Game) * (size_t)capgames); }
-    Game *g = &games[ngames++]; memset(g, 0, sizeof *g); return g;
+    Game *g = &games[ngames++]; memset(g, 0, sizeof *g); g->drive = scan_drive; return g;
+}
+
+/* ---------------- USB sticks and SD cards ---------------- */
+typedef struct { char dev[64], label[80], mnt[400], kind[12]; int ours, uncopied, asked; char bios[4][1024]; int nbios; } Drive;
+static Drive drives[8]; static int ndrives;
+static int run_out(const char *cmd, char *out, size_t cap) {
+    FILE *f = popen(cmd, "r"); if (!f) return -1;
+    size_t n = 0; if (out && cap) { n = fread(out, 1, cap - 1, f); out[n] = 0; } else { char b[256]; while (fread(b, 1, sizeof b, f) > 0) {} }
+    int st = pclose(f); return WIFEXITED(st) ? WEXITSTATUS(st) : -1;
+}
+static void shq(char *o, size_t cap, const char *s) {   /* 'single-quoted' for sh */
+    size_t n = 0; if (cap < 3) { if (cap) o[0] = 0; return; }
+    o[n++] = '\'';
+    for (; *s && n + 5 < cap; s++) { if (*s == '\'') { memcpy(o + n, "'\\''", 4); n += 4; } else o[n++] = *s; }
+    o[n++] = '\''; o[n] = 0;
+}
+static void lsblk_val(const char *line, const char *key, char *out, size_t cap) {
+    char pat[32]; snprintf(pat, sizeof pat, "%s=\"", key);
+    const char *p = strstr(line, pat); out[0] = 0; if (!p) return;
+    p += strlen(pat); size_t o = 0;
+    while (*p && *p != '"' && o + 1 < cap) {
+        if (p[0] == '\\' && p[1] == 'x' && isxdigit((unsigned char)p[2]) && isxdigit((unsigned char)p[3])) { char hx[3] = { p[2], p[3], 0 }; out[o++] = (char)strtol(hx, 0, 16); p += 4; }
+        else out[o++] = *p++;
+    }
+    out[o] = 0;
+}
+/* finds plugged-in sticks and cards, and opens (mounts) any that aren't open yet */
+static char ejected[8][64]; static int nejected;   /* ejected here: don't open again until it's unplugged */
+static void drives_scan(void) {
+    Drive old[8]; int nold = ndrives; memcpy(old, drives, sizeof old);
+    char still[8][64]; int nstill = 0;
+    ndrives = 0;
+    char out[16384] = "";
+    run_out("lsblk -Ppno NAME,PKNAME,TYPE,RM,HOTPLUG,TRAN,FSTYPE,LABEL,MOUNTPOINT 2>/dev/null", out, sizeof out);
+    char usb[16][64], tran[16][12], parent[64][64]; int nusb = 0, npar = 0;
+    { char tmp[16384]; snprintf(tmp, sizeof tmp, "%s", out); char *sp = 0;
+      for (char *line = strtok_r(tmp, "\n", &sp); line; line = strtok_r(0, "\n", &sp)) {
+          char name[64], pk[64], type[16], rm[4], hp[4], tr[16];
+          lsblk_val(line, "NAME", name, sizeof name); lsblk_val(line, "PKNAME", pk, sizeof pk); lsblk_val(line, "TYPE", type, sizeof type);
+          lsblk_val(line, "RM", rm, sizeof rm); lsblk_val(line, "HOTPLUG", hp, sizeof hp); lsblk_val(line, "TRAN", tr, sizeof tr);
+          if (!strcmp(type, "disk") && (!strcmp(rm, "1") || !strcmp(hp, "1") || !strcmp(tr, "usb") || !strcmp(tr, "mmc") || !strncmp(name, "/dev/mmcblk", 11)) && nusb < 16) {
+              snprintf(usb[nusb], 64, "%s", name); snprintf(tran[nusb], 12, "%s", !strcmp(tr, "mmc") || !strncmp(name, "/dev/mmcblk", 11) ? "SD card" : "USB stick"); nusb++;
+          }
+          if (!strcmp(type, "part") && pk[0] && npar < 64) snprintf(parent[npar++], 64, "%s", pk);
+      } }
+    const char *user = getenv("USER"); if (!user || !*user) user = "okos";
+    char *sp = 0;
+    for (char *line = strtok_r(out, "\n", &sp); line && ndrives < 8; line = strtok_r(0, "\n", &sp)) {
+        char name[64], pk[64], type[16], fs[24], lab[80], mp[400];
+        lsblk_val(line, "NAME", name, sizeof name); lsblk_val(line, "PKNAME", pk, sizeof pk); lsblk_val(line, "TYPE", type, sizeof type);
+        lsblk_val(line, "FSTYPE", fs, sizeof fs); lsblk_val(line, "LABEL", lab, sizeof lab); lsblk_val(line, "MOUNTPOINT", mp, sizeof mp);
+        if (!fs[0] || !strcmp(fs, "swap") || !strcmp(fs, "iso9660") || !strcmp(fs, "squashfs") || !strcmp(fs, "crypto_LUKS")) continue;
+        const char *disk = !strcmp(type, "part") ? pk : !strcmp(type, "disk") ? name : 0;
+        if (!disk) continue;
+        int u = -1; for (int i = 0; i < nusb; i++) if (!strcmp(usb[i], disk)) u = i;
+        if (u < 0) continue;
+        if (!strcmp(type, "disk")) { int has = 0; for (int i = 0; i < npar; i++) if (!strcmp(parent[i], name)) has = 1; if (has) continue; }
+        if (!strcmp(mp, "/") || !strncmp(mp, "/cdrom", 6) || !strncmp(mp, "/boot", 5) || !strncmp(mp, "/run/live", 9) || !strcmp(mp, "[SWAP]")) continue;
+        int gone = 0; for (int i = 0; i < nejected; i++) if (!strcmp(ejected[i], name)) gone = 1;
+        if (gone && !mp[0]) { still[nstill++ % 8][0] = 0; snprintf(still[(nstill - 1) % 8], 64, "%s", name); continue; }   /* ejected, still plugged in */
+        Drive *d = &drives[ndrives]; memset(d, 0, sizeof *d);
+        snprintf(d->dev, sizeof d->dev, "%s", name); snprintf(d->label, sizeof d->label, "%s", lab[0] ? lab : tran[u]);
+        snprintf(d->kind, sizeof d->kind, "%s", tran[u]);
+        for (int i = 0; i < nold; i++) if (!strcmp(old[i].dev, name)) { d->asked = old[i].asked; d->ours = old[i].ours; }
+        if (mp[0]) snprintf(d->mnt, sizeof d->mnt, "%s", mp);
+        else {   /* open it, as Files would */
+            char nm[80]; size_t o = 0;
+            for (const char *q = lab[0] ? lab : base_name(name); *q && o + 1 < sizeof nm; q++) nm[o++] = isalnum((unsigned char)*q) || *q == '-' || *q == '_' ? *q : '_';
+            nm[o] = 0;
+            char dir[300]; snprintf(dir, sizeof dir, "/media/%s/%s", user, nm);
+            char opts[100] = "";
+            if (!strcmp(fs, "vfat") || !strcmp(fs, "exfat") || !strcmp(fs, "ntfs") || !strcmp(fs, "ntfs3"))
+                snprintf(opts, sizeof opts, "-o uid=%d,gid=%d,umask=022%s", (int)getuid(), (int)getgid(), !strcmp(fs, "vfat") ? ",utf8" : "");
+            char qd[400], qv[120], cmd[1000];
+            shq(qd, sizeof qd, dir); shq(qv, sizeof qv, name);
+            snprintf(cmd, sizeof cmd, "sudo -n mkdir -p %s && sudo -n mount %s %s%s %s 2>&1", qd, opts, !strcmp(fs, "ntfs") ? "-t ntfs3 " : "", qv, qd);
+            if (run_out(cmd, 0, 0) != 0) continue;
+            snprintf(d->mnt, sizeof d->mnt, "%s", dir); d->ours = 1;
+        }
+        ndrives++;
+    }
+    {   /* OKOS_GAMES_TEST_DRIVE=/some/folder pretends that folder is an SD card (for testing) */
+        const char *td = getenv("OKOS_GAMES_TEST_DRIVE");
+        if (td && *td && ndrives < 8 && access(td, F_OK) == 0) {
+            int gone = 0; for (int i = 0; i < nejected; i++) if (!strcmp(ejected[i], "test")) gone = 1;
+            if (!gone) {
+                Drive *d = &drives[ndrives]; memset(d, 0, sizeof *d);
+                snprintf(d->dev, sizeof d->dev, "test"); snprintf(d->label, sizeof d->label, "TESTCARD"); snprintf(d->kind, sizeof d->kind, "SD card");
+                snprintf(d->mnt, sizeof d->mnt, "%s", td);
+                for (int i = 0; i < nold; i++) if (!strcmp(old[i].dev, "test")) d->asked = old[i].asked;
+                ndrives++;
+            }
+        }
+    }
+    /* forget ejected drives once they're unplugged */
+    int ne = 0;
+    for (int i = 0; i < nejected; i++) { int keep = 0; for (int j = 0; j < nstill && j < 8; j++) if (!strcmp(still[j], ejected[i])) keep = 1; if (keep) memcpy(ejected[ne++], ejected[i], 64); }
+    nejected = ne;
+}
+static int drive_eject(Drive *d) {
+    if (nejected < 8) snprintf(ejected[nejected++], 64, "%s", d->dev);
+    if (!strcmp(d->dev, "test")) return 0;
+    char qd[500], cmd[1200];
+    shq(qd, sizeof qd, d->mnt);
+    snprintf(cmd, sizeof cmd, "sync; sudo -n umount %s 2>&1 && sudo -n rmdir %s 2>/dev/null; findmnt -rn %s >/dev/null 2>&1 && exit 1; exit 0", qd, qd, qd);
+    return run_out(cmd, 0, 0);
+}
+/* a signature of what's plugged in, to notice a card going in or out */
+static unsigned drives_sig(void) {
+    unsigned h = 5381; DIR *d = opendir("/sys/class/block"); if (!d) return 0;
+    struct dirent *e;
+    while ((e = readdir(d))) for (const char *q = e->d_name; *q; q++) h = h * 33 + (unsigned char)*q;
+    closedir(d); return h;
+}
+static int is_bios_name(const char *n) {
+    return (!strncasecmp(n, "scph", 4) && !strcasecmp(ext_of(n), "bin")) || !strcasecmp(n, "psxonpsp660.bin") || !strcasecmp(n, "ps1_rom.bin");
 }
 /* "Crash Bandicoot (USA) [!].cue" -> "Crash Bandicoot"; "(Disc 2)" stays */
 static void clean_title(char *dst, size_t cap, const char *file) {
@@ -191,7 +309,16 @@ static void scan_dir(const char *dir, int depth, int hint) {
         char p[1024]; snprintf(p, sizeof p, "%s/%s", dir, e->d_name);
         struct stat st; if (stat(p, &st) != 0) continue;
         if (S_ISDIR(st.st_mode)) {
-            if (!strcasecmp(e->d_name, "bios") || !strcasecmp(e->d_name, "saves") || !strcasecmp(e->d_name, "states")) continue;
+            if (!strcasecmp(e->d_name, "bios")) {   /* a card's BIOS folder: worth copying along */
+                if (scan_drive >= 0) {
+                    DIR *b = opendir(p); struct dirent *be; Drive *dv = &drives[scan_drive];
+                    while (b && (be = readdir(b)) && dv->nbios < 4)
+                        if (is_bios_name(be->d_name)) snprintf(dv->bios[dv->nbios++], sizeof dv->bios[0], "%s/%s", p, be->d_name);
+                    if (b) closedir(b);
+                }
+                continue;
+            }
+            if (!strcasecmp(e->d_name, "saves") || !strcasecmp(e->d_name, "states") || !strcasecmp(e->d_name, "System Volume Information")) continue;
             char l[1100]; snprintf(l, sizeof l, "%s/launch.sh", p);
             if (access(l, F_OK) == 0) {   /* a Linux game in a folder */
                 Game *g = add_game(); g->sys = SYS_LINUX;
@@ -322,33 +449,29 @@ static void games_scan(void) {
     ngames = 0;
     scan_dir(games_dir, 0, -1);
     { char p[700]; snprintf(p, sizeof p, "%s/demos", appdir); scan_dir(p, 1, 0); }   /* the pad test that comes with okOS */
-    const char *user = getenv("USER"); if (!user) user = "okos";
-    const char *roots[2] = { "/media", "/run/media" };
-    for (int r = 0; r < 2; r++) {   /* USB drives: their Games/roms/<system> folders */
-        char m[300]; snprintf(m, sizeof m, "%s/%s", roots[r], user);
-        DIR *d = opendir(m); if (!d) continue;
-        struct dirent *e;
-        while ((e = readdir(d))) {
-            if (e->d_name[0] == '.') continue;
-            char p[700]; snprintf(p, sizeof p, "%s/%s", m, e->d_name);
-            DIR *d2 = opendir(p); if (!d2) continue;
-            struct dirent *e2;
-            while ((e2 = readdir(d2))) {
-                int fs = folder_sys(e2->d_name);
-                if (fs < 0 && strcasecmp(e2->d_name, "Games") && strcasecmp(e2->d_name, "roms")) continue;
-                char q[1000]; snprintf(q, sizeof q, "%s/%s", p, e2->d_name);
-                scan_dir(q, 1, fs);
-            }
-            closedir(d2);
-        }
-        closedir(d);
-    }
+    drives_scan();
+    for (int i = 0; i < ndrives; i++) { scan_drive = i; drives[i].nbios = 0; scan_dir(drives[i].mnt, 0, -1); }
+    scan_drive = -1;
     scan_desktop("/usr/share/applications");
     char p[700]; snprintf(p, sizeof p, "%s/.local/share/applications", home_dir); scan_desktop(p);
     /* hide disc parts */
     int o = 0;
     for (int i = 0; i < ngames; i++) {
         if (games[i].sys < NSYS && referenced(games[i].path)) continue;
+        games[o++] = games[i];
+    }
+    ngames = o;
+    /* a game on a card that's already on this computer (same file name) shows once: the copy here */
+    for (int i = 0; i < ndrives; i++) drives[i].uncopied = 0;
+    o = 0;
+    for (int i = 0; i < ngames; i++) {
+        if (games[i].drive >= 0) {
+            int dup = 0;
+            for (int j = 0; j < ngames && !dup; j++)
+                if (games[j].drive < 0 && !strcasecmp(base_name(games[j].path), base_name(games[i].path))) dup = 1;
+            if (dup) continue;
+            if (games[i].sys < NSYS) drives[games[i].drive].uncopied++;
+        }
         games[o++] = games[i];
     }
     ngames = o;
@@ -749,7 +872,7 @@ static void play_rom(Game *g) {
     while (!quit && !g_quit) {
         SDL_Event e;
         while (SDL_PollEvent(&e)) {
-            if (e.type == SDL_QUIT) { quit = 1; break; }
+            if (e.type == SDL_QUIT) { quit = 1; g_quit = 1; break; }
             if (e.type != SDL_KEYDOWN && e.type != SDL_KEYUP) continue;
             int k = e.key.keysym.sym, down = e.type == SDL_KEYDOWN;
             if (k == K_MENU && down) { if (pause_menu(g)) quit = 1; clock_t0 = now_s(); frames_run = 0; continue; }
@@ -819,62 +942,324 @@ static void play_linux(Game *g) {
 }
 
 static void play(Game *g) {
+    ui_footer_badge("");
     if (g->sys == SYS_LINUX) play_linux(g); else play_rom(g);
+}
+
+/* ======================= copying games off a card ======================= */
+typedef struct { char src[1100], dst[1200]; long long size; } CopyItem;
+static CopyItem *citems; static int ncitems, capcitems;
+static void human(char *o, size_t cap, long long b) {
+    if (b >= 1000LL * 1000 * 1000) snprintf(o, cap, "%.1f GB", b / 1e9);
+    else if (b >= 1000 * 1000) snprintf(o, cap, "%lld MB", b / 1000000);
+    else snprintf(o, cap, "%lld KB", (b + 999) / 1000);
+}
+static void citem_add(const char *src, const char *dst) {
+    for (int i = 0; i < ncitems; i++) if (!strcmp(citems[i].src, src)) return;
+    struct stat st; if (stat(src, &st) != 0 || !S_ISREG(st.st_mode)) return;
+    if (ncitems == capcitems) { capcitems = capcitems ? capcitems * 2 : 32; citems = realloc(citems, sizeof(CopyItem) * (size_t)capcitems); }
+    CopyItem *c = &citems[ncitems++];
+    snprintf(c->src, sizeof c->src, "%s", src); snprintf(c->dst, sizeof c->dst, "%s", dst); c->size = st.st_size;
+}
+/* the files a .cue or .m3u names (relative to it) */
+static int list_refs(const char *file, char names[][512], int max) {
+    const char *x = ext_of(file); int n = 0;
+    FILE *f = fopen(file, "r"); if (!f) return 0;
+    char line[1200];
+    while (n < max && fgets(line, sizeof line, f)) {
+        char *s2 = line; while (*s2 == ' ' || *s2 == '\t') s2++;
+        s2[strcspn(s2, "\r\n")] = 0;
+        if (!strcasecmp(x, "cue")) {
+            if (strncasecmp(s2, "FILE", 4)) continue;
+            char *q1 = strchr(s2, '"'), *q2 = q1 ? strchr(q1 + 1, '"') : 0;
+            if (q1 && q2) snprintf(names[n], 512, "%.*s", (int)(q2 - q1 - 1), q1 + 1);
+            else if (sscanf(s2 + 4, " %511s", names[n]) != 1) continue;
+        } else {
+            if (!*s2 || *s2 == '#') continue;
+            snprintf(names[n], 512, "%s", s2);
+        }
+        if (strstr(names[n], "..") || names[n][0] == '/') continue;   /* stay inside the game's folder */
+        n++;
+    }
+    fclose(f);
+    return n;
+}
+/* every file of one game, into ~/Games/<system>/ (games made of several files get a folder of their own) */
+static void plan_game(const Game *g) {
+    char dir[1100]; snprintf(dir, sizeof dir, "%s", g->path); char *sl = strrchr(dir, '/'); if (sl) *sl = 0;
+    const char *x = ext_of(g->path);
+    char refs[64][512]; int nr = 0;
+    if (!strcasecmp(x, "cue") || !strcasecmp(x, "m3u")) nr = list_refs(g->path, refs, 64);
+    char dst[1200], stem[256]; snprintf(stem, sizeof stem, "%s", base_name(g->path));
+    char *dot = strrchr(stem, '.'); if (dot && dot != stem) *dot = 0;
+    if (nr) snprintf(dst, sizeof dst, "%s/%s/%s", games_dir, SYS[g->sys].id, stem);
+    else snprintf(dst, sizeof dst, "%s/%s", games_dir, SYS[g->sys].id);
+    char a[1300], b[1300];
+    snprintf(a, sizeof a, "%s/%s", dst, base_name(g->path)); citem_add(g->path, a);
+    for (int i = 0; i < nr; i++) {
+        snprintf(a, sizeof a, "%s/%s", dir, refs[i]); snprintf(b, sizeof b, "%s/%s", dst, refs[i]);
+        citem_add(a, b);
+        if (!strcasecmp(ext_of(refs[i]), "cue")) {   /* an .m3u of .cue discs: their tracks too */
+            char sub[64][512]; int ns = list_refs(a, sub, 64);
+            char rdir[512]; snprintf(rdir, sizeof rdir, "%s", refs[i]); char *s3 = strrchr(rdir, '/'); if (s3) s3[1] = 0; else rdir[0] = 0;
+            for (int j = 0; j < ns; j++) {
+                char sa[1400], sb[1400];
+                snprintf(sa, sizeof sa, "%s/%s%s", dir, rdir, sub[j]); snprintf(sb, sizeof sb, "%s/%s%s", dst, rdir, sub[j]);
+                citem_add(sa, sb);
+            }
+        }
+    }
+}
+static int ask3(const char *title, const char *l1s, const char *l2s, const char *hints) {   /* A = 1, X = 2, B = 0 */
+    flush_keys();
+    for (;;) {
+        ui_message(title, l1s, l2s, MOOD_HAPPY, hints, now_s()); present();
+        SDL_Event e;
+        while (SDL_PollEvent(&e)) {
+            if (e.type == SDL_QUIT) { g_quit = 1; return 0; }
+            if (e.type != SDL_KEYDOWN) continue;
+            int k = e.key.keysym.sym;
+            if (k == K_A || k == K_START) { sfx(SFX_SELECT); return 1; }
+            if (k == K_X) { sfx(SFX_SELECT); return 2; }
+            if (k == K_B || k == K_MENU) { sfx(SFX_BACK); return 0; }
+        }
+        usleep(30000);
+    }
+}
+/* copies citems with a progress screen. Returns files copied, or -1 if stopped or failed */
+static int copy_run(const char *title) {
+    long long total = 0; for (int i = 0; i < ncitems; i++) total += citems[i].size;
+    struct statvfs vf;
+    if (statvfs(games_dir, &vf) == 0 && (long long)vf.f_bavail * (long long)vf.f_frsize < total + 64LL * 1000 * 1000) {
+        char need[32], have[32]; human(need, sizeof need, total); human(have, sizeof have, (long long)vf.f_bavail * (long long)vf.f_frsize);
+        char l2[96]; snprintf(l2, sizeof l2, "They need %s; there's %s free.", need, have);
+        sfx(SFX_ERROR); ask(title, "Not enough room on this computer.", l2, MOOD_SAD, "A:OK");
+        return -1;
+    }
+    static char buf[1 << 20];
+    long long done = 0; double t0 = now_s(), last = 0; int copied = 0;
+    for (int i = 0; i < ncitems; i++) {
+        CopyItem *c = &citems[i];
+        struct stat st;
+        if (stat(c->dst, &st) == 0 && st.st_size == c->size) { done += c->size; continue; }   /* already here */
+        char dd[1200]; snprintf(dd, sizeof dd, "%s", c->dst); char *sl = strrchr(dd, '/'); if (sl) { *sl = 0; mkdirs(dd); }
+        char part[1300]; snprintf(part, sizeof part, "%s.part", c->dst);
+        int in = open(c->src, O_RDONLY), out = in >= 0 ? open(part, O_WRONLY | O_CREAT | O_TRUNC, 0644) : -1;
+        int ok = in >= 0 && out >= 0;
+        while (ok) {
+            ssize_t n = read(in, buf, sizeof buf);
+            if (n < 0) { ok = 0; break; }
+            if (n == 0) break;
+            for (ssize_t w = 0; w < n; ) { ssize_t m = write(out, buf + w, (size_t)(n - w)); if (m <= 0) { ok = 0; break; } w += m; }
+            done += n;
+            double t = now_s();
+            if (t - last > 0.1) {
+                last = t;
+                char a[24], b[24], l1s[160], l2s[96], nm[100];
+                snprintf(nm, sizeof nm, "%s", base_name(c->src)); if (strlen(nm) > 34) strcpy(nm + 31, "...");
+                human(a, sizeof a, done); human(b, sizeof b, total);
+                int sec = (int)(t - t0), left = done > 0 && t - t0 > 2 ? (int)((t - t0) * (total - done) / done) : -1;
+                snprintf(l1s, sizeof l1s, "Copying %s", nm);
+                if (left >= 0) snprintf(l2s, sizeof l2s, "%s of %s   about %d:%02d to go", a, b, left / 60, left % 60);
+                else snprintf(l2s, sizeof l2s, "%s of %s   %d:%02d", a, b, sec / 60, sec % 60);
+                ui_message(title, l1s, l2s, MOOD_STATIC, "B:Stop", t);
+                ui_progress(total > 0 ? (float)done / (float)total : 0);
+                present();
+                SDL_Event e; int stop = 0;
+                while (SDL_PollEvent(&e)) {
+                    if (e.type == SDL_QUIT) stop = 1;
+                    if (e.type == SDL_KEYDOWN && (e.key.keysym.sym == K_B || e.key.keysym.sym == K_MENU)) stop = 1;
+                }
+                if (stop && ask(title, "Stop copying?", "Games already copied stay.", MOOD_WOW, "A:Stop  B:Keep going")) {
+                    close(in); close(out); unlink(part); return -1;
+                }
+            }
+        }
+        if (ok && fsync(out) != 0) ok = 0;
+        if (in >= 0) close(in);
+        if (out >= 0 && close(out) != 0) ok = 0;
+        if (!ok || rename(part, c->dst) != 0) {
+            unlink(part);
+            char l2[120]; snprintf(l2, sizeof l2, "%s", base_name(c->src));
+            sfx(SFX_ERROR); ask(title, "A file didn't copy. Is the card still in?", l2, MOOD_SAD, "A:OK");
+            return -1;
+        }
+        copied++;
+    }
+    return copied;
+}
+/* copy these games (and the card's PlayStation BIOS, if this computer has none) */
+static void copy_games(int drive, const int *idx, int n) {
+    Drive *d = &drives[drive];
+    ncitems = 0;
+    for (int i = 0; i < n; i++) plan_game(&games[idx[i]]);
+    char bdir[700]; snprintf(bdir, sizeof bdir, "%s/bios", games_dir);
+    for (int i = 0; i < d->nbios; i++) {
+        char dst[1300]; snprintf(dst, sizeof dst, "%s/%s", bdir, base_name(d->bios[i]));
+        if (access(dst, F_OK) != 0) citem_add(d->bios[i], dst);
+    }
+    if (!ncitems) return;
+    char title[100]; snprintf(title, sizeof title, "Copying from %s", d->label);
+    int r = copy_run(title);
+    if (r < 0) return;
+    sfx(SFX_SELECT);
+    char l1s[100]; snprintf(l1s, sizeof l1s, "%d game%s copied to this computer.", n, n == 1 ? "" : "s");
+    int left = d->uncopied - n;
+    char l2s[100];
+    if (left > 0) snprintf(l2s, sizeof l2s, "%d more still on the %s.", left, d->kind);
+    else snprintf(l2s, sizeof l2s, "Eject the %s before taking it out.", !strcmp(d->kind, "SD card") ? "card" : "stick");
+    if (ask3("All done", l1s, l2s, "A:OK  X:Eject") == 2) {
+        ui_message("All done", "Ejecting...", d->label, MOOD_STATIC, "", now_s()); present();
+        if (drive_eject(d) == 0) { sfx(SFX_SELECT); ask("All done", "It's safe to take it out now.", d->label, MOOD_HAPPY, "A:OK"); }
+        else { sfx(SFX_ERROR); ask("All done", "It's still busy.", "Leave the game that's using it, then try again.", MOOD_SAD, "A:OK"); }
+    }
+}
+/* pick which games to copy */
+static int choose_games(int drive, int *idx) {
+    int n = 0; for (int i = 0; i < ngames; i++) if (games[i].drive == drive && games[i].sys < NSYS) idx[n++] = i;
+    char *on = calloc((size_t)n + 1, 1); for (int i = 0; i < n; i++) on[i] = 1;
+    long long *gsz = calloc((size_t)n + 1, sizeof(long long));
+    for (int i = 0; i < n; i++) { ncitems = 0; plan_game(&games[idx[i]]); for (int j = 0; j < ncitems; j++) gsz[i] += citems[j].size; }
+    int sel = 0, top = 0; double sel_t = now_s();
+    URow rows[64]; char side[64][24];
+    flush_keys(); SDL_EnableKeyRepeat(300, 70);
+    for (;;) {
+        double t = now_s();
+        if (sel < top) top = sel; if (sel >= top + UVIS) top = sel - UVIS + 1;
+        memset(rows, 0, sizeof rows);
+        long long bytes = 0; int k = 0;
+        for (int i = 0; i < n; i++) if (on[i]) { k++; bytes += gsz[i]; }
+        for (int i = 0; i < UVIS && top + i < n; i++) {
+            Game *g = &games[idx[top + i]];
+            rows[i].main = g->name; rows[i].icon = SYS[g->sys].icon;
+            snprintf(side[i], sizeof side[i], "%s", on[top + i] ? "Copy" : "Skip");
+            rows[i].side = side[i]; rows[i].tone = on[top + i] ? 1 : 3;
+        }
+        char hdr[100], badge[60], sz[24]; human(sz, sizeof sz, bytes);
+        snprintf(hdr, sizeof hdr, "From %s", drives[drive].label);
+        snprintf(badge, sizeof badge, "%s", sz);
+        ui_bg(t); ui_header(hdr, "", t, MOOD_HAPPY);
+        ui_list(rows, n, sel, top, (int)((t - sel_t) * 1000), t, "");
+        ui_footer_badge(badge);
+        ui_footer(k ? "A:Pick  Y:All  X:Copy  B:Back" : "A:Pick  Y:All  B:Back");
+        present();
+        SDL_Event e;
+        while (SDL_PollEvent(&e)) {
+            if (e.type == SDL_QUIT) { g_quit = 1; free(on); free(gsz); return 0; }
+            if (e.type != SDL_KEYDOWN) continue;
+            switch (e.key.keysym.sym) {
+            case K_UP: if (n) { sel = (sel + n - 1) % n; sfx(SFX_MOVE); sel_t = t; } break;
+            case K_DOWN: if (n) { sel = (sel + 1) % n; sfx(SFX_MOVE); sel_t = t; } break;
+            case K_LEFT: sel = sel - UVIS < 0 ? 0 : sel - UVIS; sel_t = t; break;
+            case K_RIGHT: sel = sel + UVIS >= n ? n - 1 : sel + UVIS; sel_t = t; break;
+            case K_A: if (n) { on[sel] = !on[sel]; sfx(SFX_TOGGLE); } break;
+            case K_Y: { int all = 1; for (int i = 0; i < n; i++) if (!on[i]) all = 0; for (int i = 0; i < n; i++) on[i] = !all; sfx(SFX_TOGGLE); break; }
+            case K_START: case K_X: {
+                ui_footer_badge("");
+                int m = 0; for (int i = 0; i < n; i++) if (on[i]) idx[m++] = idx[i];
+                free(on); free(gsz); sfx(SFX_SELECT); return m;
+            }
+            case K_B: case K_MENU: sfx(SFX_BACK); free(on); free(gsz); ui_footer_badge(""); return 0;
+            }
+        }
+        usleep(16000);
+    }
+}
+/* "Found 12 games on the SD card": copy all, choose, or not now */
+static void offer_copy(int drive) {
+    Drive *d = &drives[drive]; d->asked = 1;
+    ui_footer_badge("");
+    int n = d->uncopied; if (n <= 0) return;
+    char l1s[120], l2s[80], title[60];
+    snprintf(title, sizeof title, "Games on the %s", d->kind);
+    snprintf(l1s, sizeof l1s, "Found %d game%s on %s.", n, n == 1 ? "" : "s", d->label);
+    snprintf(l2s, sizeof l2s, "Copy %s to this computer?", n == 1 ? "it" : "them");
+    int r = ask3(title, l1s, l2s, n == 1 ? "A:Copy  B:Not now" : "A:Copy all  X:Choose  B:Not now");
+    if (!r) return;
+    int *idx = malloc(sizeof(int) * (size_t)(ngames + 1)), m = 0;
+    if (r == 1) { for (int i = 0; i < ngames; i++) if (games[i].drive == drive && games[i].sys < NSYS) idx[m++] = i; }
+    else m = choose_games(drive, idx);
+    if (m > 0) copy_games(drive, idx, m);
+    free(idx);
 }
 
 /* ======================= the list ======================= */
 static void browse(void) {
     const char *tabs[NSYS + 2]; int tabsys[NSYS + 2], ntabs = 0, tab = 0;
     int sel = 0, top = 0; double sel_t = now_s();
-    static int *view; int nview = 0;
-    URow rows[64]; char side[64][24];
+    static int *view; int nview = 0;   /* view[i] >= 0: a game; -(d+1): "Copy games from drive d" */
+    URow rows[64]; char side[64][24], mains[64][100];
     char last[1100] = "";
     { char lp[700]; snprintf(lp, sizeof lp, "%s/games-last", cfg_dir); FILE *f = fopen(lp, "r"); if (f) { if (fgets(last, sizeof last, f)) last[strcspn(last, "\n")] = 0; fclose(f); } }
-    int rescan = 1;
+    int rescan = 1; unsigned sig = drives_sig(); double sig_t = 0, rescan_at = 0;
     SDL_EnableKeyRepeat(300, 70);
     while (!g_quit) {
         double t = now_s();
+        if (t - sig_t > 1.5) {   /* a card or stick going in or out */
+            sig_t = t; unsigned ns = drives_sig();
+            if (ns != sig) { sig = ns; rescan_at = t + 1.2; }
+        }
+        if (rescan_at && t >= rescan_at) { rescan_at = 0; rescan = 1; }
         if (rescan) {
-            char keep[1100] = ""; if (nview && sel < nview) snprintf(keep, sizeof keep, "%s", games[view[sel]].path); else snprintf(keep, sizeof keep, "%s", last);
+            char keep[1100] = "";
+            if (nview > 0 && sel < nview && view[sel] >= 0) snprintf(keep, sizeof keep, "%s", games[view[sel]].path); else snprintf(keep, sizeof keep, "%s", last);
+            if (!ngames) { ui_message("Games", "Looking for games...", "", MOOD_STATIC, "", t); present(); }
             games_scan();
-            view = realloc(view, sizeof(int) * (size_t)(ngames + 1));
-            /* tabs: All, each system that has games, Linux */
+            view = realloc(view, sizeof(int) * (size_t)(ngames + 9));
             int has[NSYS + 1] = { 0 }; for (int i = 0; i < ngames; i++) has[games[i].sys] = 1;
             int cur_sys = tab < ntabs ? tabsys[tab] : -1;
             ntabs = 0; tabs[ntabs] = "All"; tabsys[ntabs++] = -1;
-            for (int s = 0; s < NSYS; s++) if (has[s]) { tabs[ntabs] = SYS[s].tab; tabsys[ntabs++] = s; }
+            for (int s2 = 0; s2 < NSYS; s2++) if (has[s2]) { tabs[ntabs] = SYS[s2].tab; tabsys[ntabs++] = s2; }
             if (has[SYS_LINUX]) { tabs[ntabs] = "Linux"; tabsys[ntabs++] = SYS_LINUX; }
             tab = 0; for (int i = 0; i < ntabs; i++) if (tabsys[i] == cur_sys) tab = i;
             rescan = 0; nview = -1;
             snprintf(last, sizeof last, "%s", keep);
+            /* a newly found card with games: offer to copy them, once */
+            for (int d = 0; d < ndrives && !g_quit; d++)
+                if (drives[d].uncopied > 0 && !drives[d].asked) {
+                    offer_copy(d);
+                    rescan = 1;   /* show what's here now */
+                    break;
+                }
+            if (rescan) continue;
         }
         if (nview < 0) {   /* (re)build what this tab shows */
             nview = 0;
+            if (tabsys[tab] != SYS_LINUX) for (int d = 0; d < ndrives; d++) if (drives[d].uncopied > 0) view[nview++] = -(d + 1);
             for (int i = 0; i < ngames; i++) if (tabsys[tab] < 0 || games[i].sys == tabsys[tab]) view[nview++] = i;
             sel = 0;
-            for (int i = 0; i < nview; i++) if (last[0] && !strcmp(games[view[i]].path, last)) sel = i;
+            for (int i = 0; i < nview; i++) if (view[i] >= 0 && last[0] && !strcmp(games[view[i]].path, last)) sel = i;
         }
-        int n = nview;
+        int n = nview, ng = 0; for (int i = 0; i < n; i++) if (view[i] >= 0) ng++;
         if (sel >= n) sel = n ? n - 1 : 0;
         if (sel < top) top = sel;
         if (sel >= top + UVIS) top = sel - UVIS + 1;
         memset(rows, 0, sizeof rows);
         int vis = n - top < UVIS ? n - top : UVIS; if (vis < 0) vis = 0;
         for (int i = 0; i < vis && i < 64; i++) {
-            Game *g = &games[view[top + i]];
+            int v = view[top + i];
+            if (v < 0) {
+                Drive *d = &drives[-v - 1];
+                snprintf(mains[i], sizeof mains[i], "Copy %d game%s from %s", d->uncopied, d->uncopied == 1 ? "" : "s", d->label);
+                rows[i].main = mains[i]; rows[i].icon = "file-folder"; rows[i].side = d->kind; rows[i].tone = 1;
+                continue;
+            }
+            Game *g = &games[v];
             rows[i].main = g->name;
             rows[i].icon = g->sys == SYS_LINUX ? "game-linux" : SYS[g->sys].icon;
-            snprintf(side[i], sizeof side[i], "%s", g->sys == SYS_LINUX ? "Linux" : SYS[g->sys].tab);
+            if (g->drive >= 0) { snprintf(side[i], sizeof side[i], "%s", drives[g->drive].kind); rows[i].tone = 3; }
+            else snprintf(side[i], sizeof side[i], "%s", g->sys == SYS_LINUX ? "Linux" : SYS[g->sys].tab);
             rows[i].side = side[i];
         }
         char st[40], badge[60]; status_text(st, sizeof st);
-        if (ngames) snprintf(badge, sizeof badge, "%d game%s", n, n == 1 ? "" : "s"); else badge[0] = 0;
+        if (ng) snprintf(badge, sizeof badge, "%d game%s", ng, ng == 1 ? "" : "s"); else badge[0] = 0;
+        int on_copy = n && view[sel] < 0;
         ui_bg(t);
         ui_header_tabs(tabs, ntabs, tab, st, t);
         ui_list(rows, n, sel, top, (int)((t - sel_t) * 1000), t,
-                "No games yet.\nPut them in the Games folder\nin your home folder, or on a USB\ndrive. PlayStation: .cue .chd .pbp");
+                "No games yet.\nPut them in the Games folder\nin your home folder, or plug in\na USB stick or SD card with games.");
         ui_footer_badge(badge);
-        ui_footer(n ? (ntabs > 1 ? "A:Play  X:Options  L/R:Filter  B:Quit" : "A:Play  X:Options  B:Quit") : "X:Look again  B:Quit");
+        ui_footer(on_copy ? "A:Copy  B:Quit" : n ? (ntabs > 1 ? "A:Play  X:Options  L/R:Filter  B:Quit" : "A:Play  X:Options  B:Quit") : "X:Look again  B:Quit");
         present();
         SDL_Event e;
         while (SDL_PollEvent(&e)) {
@@ -882,6 +1267,9 @@ static void browse(void) {
             if (e.type != SDL_KEYDOWN) continue;
             int k = e.key.keysym.sym;
             if (k & K_SWITCH) continue;
+            if (on_copy && (k == K_A || k == K_START || k == K_X)) {
+                sfx(SFX_SELECT); offer_copy(-view[sel] - 1); rescan = 1; sel_t = now_s(); break;
+            }
             switch (k) {
             case K_UP: if (n) { sel = (sel + n - 1) % n; sfx(SFX_MOVE); sel_t = t; } break;
             case K_DOWN: if (n) { sel = (sel + 1) % n; sfx(SFX_MOVE); sel_t = t; } break;
@@ -891,7 +1279,7 @@ static void browse(void) {
             case K_R2: sel = n ? n - 1 : 0; sel_t = t; break;
             case K_L1: case K_R1:
                 if (ntabs > 1) {
-                    if (n) snprintf(last, sizeof last, "%s", games[view[sel]].path);
+                    if (n && view[sel] >= 0) snprintf(last, sizeof last, "%s", games[view[sel]].path);
                     tab = (tab + (k == K_R1 ? 1 : ntabs - 1)) % ntabs; nview = -1; sfx(SFX_TAB); sel_t = t;
                 }
                 break;
@@ -901,15 +1289,17 @@ static void browse(void) {
                 sfx(SFX_SELECT);
                 if (!n) { rescan = 1; break; }
                 Game *g = &games[view[sel]];
-                const char *items[4]; int act[4], m = 0;
+                const char *items[5]; int act[5], m = 0;
                 items[m] = "Play"; act[m++] = 0;
+                if (g->drive >= 0 && g->sys < NSYS) { items[m] = "Copy to this computer"; act[m++] = 3; }
                 if (has_state(g)) { items[m] = "Play from the start"; act[m++] = 1; }
                 items[m] = "Look for new games"; act[m++] = 2;
                 int r = menu_pick(g->name, items, m, 0);
                 if (r == -2) { g_quit = 1; break; }
                 if (r < 0) break;
                 if (act[r] == 2) { rescan = 1; break; }
-                if (act[r] == 1) { char b[1100], p[1200]; state_path(g, b, sizeof b); snprintf(p, sizeof p, "%s.state", b); unlink(p); }
+                if (act[r] == 3) { ui_footer_badge(""); int one = view[sel]; snprintf(last, sizeof last, "%s", g->path); copy_games(g->drive, &one, 1); rescan = 1; break; }
+                if (act[r] == 1) { char bb[1100], pp[1200]; state_path(g, bb, sizeof bb); snprintf(pp, sizeof pp, "%s.state", bb); unlink(pp); }
                 snprintf(last, sizeof last, "%s", g->path);
                 play(g); rescan = 1; sel_t = now_s();
                 break;
