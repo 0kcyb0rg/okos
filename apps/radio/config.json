@@ -1,0 +1,7 @@
+{
+  "label": "Radio",
+  "icon": "icon.png",
+  "iconsel": "",
+  "description": "Internet radio",
+  "launch": "launch.sh"
+}

@@ -1,0 +1,7 @@
+{
+  "label": "Store",
+  "icon": "icon.png",
+  "iconsel": "",
+  "description": "Get more okOS apps",
+  "launch": "launch.sh"
+}

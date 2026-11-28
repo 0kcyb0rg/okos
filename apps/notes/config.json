@@ -1,0 +1,7 @@
+{
+  "label": "Notes",
+  "icon": "",
+  "iconsel": "",
+  "description": "Little text notes",
+  "launch": "launch.sh"
+}

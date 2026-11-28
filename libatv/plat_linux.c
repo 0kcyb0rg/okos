@@ -1,0 +1,664 @@
+#include <dirent.h>
+/* plat_linux.c - the ATV OS platform layer: the SDL 1.2 subset our apps use, without SDL.
+     screen: KMS dumb buffers on /dev/dri/card*, page-flipped on vsync (no GPU driver needed)
+     input:  evdev (/dev/input/event*): keyboard keys -> the Miyoo's buttons, touch taps -> ui.c hit regions
+     sound:  ALSA "default" device, driven by a callback thread like SDL's
+   Headless test mode (no screen): ATV_HEADLESS=1, ATV_SHOT=file.ppm (written on every flip),
+   ATV_KEYS="DOWN,DOWN,A,..." (one button every ATV_KEYDELAY ms, default 400). */
+#define _GNU_SOURCE
+#include "sys_linux.h"
+#include "ui.h"
+#include <termios.h>
+#include <sys/mman.h>
+#include <linux/input.h>
+#include <linux/kd.h>
+#include <linux/vt.h>
+#include <linux/fb.h>
+#include <xf86drm.h>
+#include <xf86drmMode.h>
+#include <alsa/asoundlib.h>
+
+static double mono(void) { struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts); return ts.tv_sec + ts.tv_nsec / 1e9; }
+
+/* ======================= events ======================= */
+#define EQ 512
+static SDL_Event evq[EQ]; static int eq_r, eq_w;
+static void push_key(int sym, int down) {
+    int n = (eq_w + 1) % EQ; if (n == eq_r) return;
+    SDL_Event *e = &evq[eq_w]; memset(e, 0, sizeof *e);
+    e->type = down ? SDL_KEYDOWN : SDL_KEYUP; e->key.type = e->type; e->key.keysym.sym = sym;
+    eq_w = n;
+}
+static void push_press(int sym) { push_key(sym, 1); push_key(sym, 0); }
+static void push_quit(void) {
+    int n = (eq_w + 1) % EQ; if (n == eq_r) return;
+    memset(&evq[eq_w], 0, sizeof evq[0]); evq[eq_w].type = SDL_QUIT; eq_w = n;
+}
+static int uk_to_k(int uk) {
+    static const int M[] = { 0, K_UP, K_DOWN, K_LEFT, K_RIGHT, K_A, K_B, K_X, K_Y, K_L1, K_R1, K_L2, K_R2, K_START, K_SELECT, K_MENU };
+    return uk > 0 && uk < (int)(sizeof M / sizeof M[0]) ? M[uk] : 0;
+}
+
+/* ======================= tty: keep the console quiet while we own the screen ======================= */
+static int tty_fd = -1, tty_kbmode = -1, tty_ok = 0;
+static struct termios tty_saved;
+static int handoff = 0;   /* 1 = another okOS program takes the screen next: keep the picture, no console text in between */
+static void tty_restore(void) {
+    if (!tty_ok) return;
+    if (tty_kbmode >= 0) ioctl(tty_fd, KDSKBMODE, tty_kbmode);
+    if (!handoff) ioctl(tty_fd, KDSETMODE, KD_TEXT);
+    tcsetattr(tty_fd, TCSANOW, &tty_saved);
+    tty_ok = 0;
+}
+static void tty_setup(void) {
+    if (getenv("ATV_HEADLESS")) return;
+    tty_fd = 0;
+    if (!isatty(tty_fd) || ioctl(tty_fd, KDGKBMODE, &tty_kbmode) < 0) { tty_kbmode = -1; return; }
+    tcgetattr(tty_fd, &tty_saved);
+    struct termios t = tty_saved; cfmakeraw(&t); tcsetattr(tty_fd, TCSANOW, &t);
+    ioctl(tty_fd, KDSKBMODE, K_OFF);          /* keys reach us through evdev only */
+    ioctl(tty_fd, KDSETMODE, KD_GRAPHICS);    /* no blinking console cursor over the picture */
+    tty_ok = 1;
+}
+
+/* ======================= screen: KMS ======================= */
+static int headless = 0, drm_fd = -1;
+static char drm_path[32];
+static uint32_t conn_id, crtc_id;
+static drmModeModeInfo mode;
+static drmModeCrtc *saved_crtc;
+static struct { uint32_t handle, fb, pitch; uint64_t size; uint8_t *map; } fb[2];
+static int fb_cur = 0, flip_pending = 0, use_flip = 1;
+static int SW = 640, SH = 480;
+static uint32_t *shadow;          /* headless */
+static SDL_PixelFormat pf = { 0, 32, 4, 0, 0, 0, 8, 16, 8, 0, 24, 0xFF0000, 0xFF00, 0xFF, 0, 0, 255 };
+static SDL_Surface surf;
+
+static int dumb_create(int i) {
+    struct drm_mode_create_dumb c = { .width = (uint32_t)SW, .height = (uint32_t)SH, .bpp = 32 };
+    if (drmIoctl(drm_fd, DRM_IOCTL_MODE_CREATE_DUMB, &c) < 0) return -1;
+    fb[i].handle = c.handle; fb[i].pitch = c.pitch; fb[i].size = c.size;
+    if (drmModeAddFB(drm_fd, (uint32_t)SW, (uint32_t)SH, 24, 32, c.pitch, c.handle, &fb[i].fb)) return -1;
+    struct drm_mode_map_dumb m = { .handle = c.handle };
+    if (drmIoctl(drm_fd, DRM_IOCTL_MODE_MAP_DUMB, &m) < 0) return -1;
+    fb[i].map = mmap(0, c.size, PROT_READ | PROT_WRITE, MAP_SHARED, drm_fd, (off_t)m.offset);
+    if (fb[i].map == MAP_FAILED) { fb[i].map = 0; return -1; }
+    memset(fb[i].map, 0, c.size);
+    return 0;
+}
+static int pick_mode(drmModeConnector *c, drmModeModeInfo *out) {
+    const char *want = getenv("ATV_MODE");   /* e.g. 1280x768 */
+    int ww = 0, wh = 0;
+    if (want) { ww = atoi(want); const char *x = strchr(want, 'x'); if (x) wh = atoi(x + 1); }
+    int best = -1;
+    for (int i = 0; i < c->count_modes; i++) {
+        drmModeModeInfo *m = &c->modes[i];
+        if (ww && m->hdisplay == ww && m->vdisplay == wh) { best = i; break; }
+        if (best < 0 || (m->type & DRM_MODE_TYPE_PREFERRED && !(c->modes[best].type & DRM_MODE_TYPE_PREFERRED))) best = i;
+    }
+    if (best < 0) return -1;
+    *out = c->modes[best];
+    return 0;
+}
+static int kms_open(void) {
+    char path[32];
+    for (int card = 0; card < 4 && drm_fd < 0; card++) {
+        snprintf(path, sizeof path, "/dev/dri/card%d", card);
+        int fd = open(path, O_RDWR | O_CLOEXEC);
+        if (fd < 0) continue;
+        drmModeRes *res = drmModeGetResources(fd);
+        if (!res) { close(fd); continue; }
+        for (int i = 0; i < res->count_connectors && drm_fd < 0; i++) {
+            drmModeConnector *c = drmModeGetConnector(fd, res->connectors[i]);
+            if (!c) continue;
+            if (c->connection == DRM_MODE_CONNECTED && c->count_modes > 0 && pick_mode(c, &mode) == 0) {
+                uint32_t cr = 0;
+                if (c->encoder_id) { drmModeEncoder *e = drmModeGetEncoder(fd, c->encoder_id); if (e) { cr = e->crtc_id; drmModeFreeEncoder(e); } }
+                for (int k = 0; !cr && k < c->count_encoders; k++) {
+                    drmModeEncoder *e = drmModeGetEncoder(fd, c->encoders[k]);
+                    if (!e) continue;
+                    for (int j = 0; j < res->count_crtcs; j++) if (e->possible_crtcs & (1u << j)) { cr = res->crtcs[j]; break; }
+                    drmModeFreeEncoder(e);
+                }
+                if (cr) { drm_fd = fd; conn_id = c->connector_id; crtc_id = cr; snprintf(drm_path, sizeof drm_path, "%s", path); }
+            }
+            drmModeFreeConnector(c);
+        }
+        drmModeFreeResources(res);
+        if (drm_fd < 0) close(fd);
+    }
+    if (drm_fd < 0) { fprintf(stderr, "plat: no usable display (/dev/dri/card*)\n"); return -1; }
+    SW = mode.hdisplay; SH = mode.vdisplay;
+    if (dumb_create(0) || dumb_create(1)) { fprintf(stderr, "plat: dumb buffers failed\n"); return -1; }
+    saved_crtc = drmModeGetCrtc(drm_fd, crtc_id);
+    if (drmModeSetCrtc(drm_fd, crtc_id, fb[0].fb, 0, 0, &conn_id, 1, &mode)) { fprintf(stderr, "plat: SetCrtc failed: %s\n", strerror(errno)); return -1; }
+    fb_cur = 0;
+    fprintf(stderr, "plat: display %dx%d@%d\n", SW, SH, mode.vrefresh);
+    return 0;
+}
+static void flip_done(int fd, unsigned int seq, unsigned int s, unsigned int us, void *d) { (void)fd; (void)seq; (void)s; (void)us; (void)d; flip_pending = 0; }
+static void wait_flip(void) {
+    double t0 = mono();
+    drmEventContext ev = { .version = 2, .page_flip_handler = flip_done };
+    while (flip_pending && mono() - t0 < 0.1) {
+        struct pollfd p = { drm_fd, POLLIN, 0 };
+        if (poll(&p, 1, 50) > 0) drmHandleEvent(drm_fd, &ev);
+    }
+    flip_pending = 0;
+}
+/* leave the picture on the screen while the next program starts: when we let go of the display the
+   kernel shows the console's framebuffer again, so put our last frame there first */
+static void fbdev_keep_frame(void) {
+    const uint8_t *src = fb[fb_cur].map; if (!src) return;
+    int fd = open("/dev/fb0", O_RDWR | O_CLOEXEC); if (fd < 0) return;
+    struct fb_var_screeninfo v; struct fb_fix_screeninfo f;
+    if (ioctl(fd, FBIOGET_VSCREENINFO, &v) == 0 && ioctl(fd, FBIOGET_FSCREENINFO, &f) == 0 && v.bits_per_pixel == 32) {
+        uint8_t *dst = mmap(0, f.smem_len, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+        if (dst != MAP_FAILED) {
+            int w = (int)v.xres < SW ? (int)v.xres : SW, h = (int)v.yres < SH ? (int)v.yres : SH;
+            size_t off = (size_t)v.yoffset * f.line_length;
+            for (int y = 0; y < h; y++) {
+                if (off + (size_t)(y + 1) * f.line_length > f.smem_len) break;
+                memcpy(dst + off + (size_t)y * f.line_length, src + (size_t)y * fb[fb_cur].pitch, (size_t)w * 4);
+            }
+            munmap(dst, f.smem_len);
+        }
+    }
+    close(fd);
+}
+static void kms_close(void) {
+    if (drm_fd < 0) return;
+    wait_flip();
+    if (handoff) fbdev_keep_frame();
+    if (saved_crtc) {
+        drmModeSetCrtc(drm_fd, saved_crtc->crtc_id, saved_crtc->buffer_id, saved_crtc->x, saved_crtc->y, &conn_id, 1, &saved_crtc->mode);
+        drmModeFreeCrtc(saved_crtc); saved_crtc = 0;
+    }
+    for (int i = 0; i < 2; i++) {
+        if (fb[i].map) munmap(fb[i].map, fb[i].size);
+        if (fb[i].fb) drmModeRmFB(drm_fd, fb[i].fb);
+        struct drm_mode_destroy_dumb d = { .handle = fb[i].handle };
+        if (fb[i].handle) drmIoctl(drm_fd, DRM_IOCTL_MODE_DESTROY_DUMB, &d);
+        memset(&fb[i], 0, sizeof fb[i]);
+    }
+    close(drm_fd); drm_fd = -1;
+}
+
+/* ======================= input: evdev ======================= */
+#define MAXDEV 16
+static struct { int fd; char path[40]; int abs; struct input_absinfo ax, ay; int x, y, down, pending_down; double t0; int x0, y0; } dev[MAXDEV];
+static int ndev = 0;
+static double last_scan = -10;
+static int mod_shift, mod_ctrl, mod_alt, text_mode = 0;
+static int rep_delay = 0, rep_int = 0, rep_key = 0, rep_code = 0; static double rep_next = 0;
+void plat_text_mode(int on) { text_mode = on; }
+
+#define BIT(a, i) ((a)[(i) / (8 * sizeof(long))] >> ((i) % (8 * sizeof(long))) & 1)
+static void scan_inputs(void) {
+    last_scan = mono();
+    DIR *d = opendir("/dev/input"); if (!d) return;
+    struct dirent *e;
+    while ((e = readdir(d)) && ndev < MAXDEV) {
+        if (strncmp(e->d_name, "event", 5)) continue;
+        char p[40]; snprintf(p, sizeof p, "/dev/input/%s", e->d_name);
+        int have = 0; for (int i = 0; i < ndev; i++) if (!strcmp(dev[i].path, p)) have = 1;
+        if (have) continue;
+        int fd = open(p, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+        if (fd < 0) continue;
+        unsigned long evb[1] = { 0 }, keyb[KEY_MAX / (8 * sizeof(long)) + 1], absb[ABS_MAX / (8 * sizeof(long)) + 1];
+        memset(keyb, 0, sizeof keyb); memset(absb, 0, sizeof absb);
+        ioctl(fd, EVIOCGBIT(0, sizeof evb), evb);
+        ioctl(fd, EVIOCGBIT(EV_KEY, sizeof keyb), keyb);
+        ioctl(fd, EVIOCGBIT(EV_ABS, sizeof absb), absb);
+        int is_kbd = BIT(evb, EV_KEY) && (BIT(keyb, KEY_ENTER) || BIT(keyb, KEY_UP) || BIT(keyb, KEY_POWER) || BIT(keyb, KEY_VOLUMEUP) || BIT(keyb, BTN_SOUTH));
+        unsigned long propb[1] = { 0 }; ioctl(fd, EVIOCGPROP(sizeof propb), propb);
+        /* touchscreens and pens (INPUT_PROP_DIRECT) and absolute tablets; touchpads (BTN_TOOL_FINGER, not direct) are skipped */
+        int is_abs = BIT(evb, EV_ABS) && BIT(absb, ABS_X) && BIT(absb, ABS_Y) && (BIT(keyb, BTN_TOUCH) || BIT(keyb, BTN_LEFT) || BIT(keyb, BTN_STYLUS))
+                     && (BIT(propb, INPUT_PROP_DIRECT) || !BIT(keyb, BTN_TOOL_FINGER));
+        if (!is_kbd && !is_abs) { close(fd); continue; }
+        memset(&dev[ndev], 0, sizeof dev[0]);
+        dev[ndev].fd = fd; snprintf(dev[ndev].path, sizeof dev[0].path, "%s", p);
+        if (is_abs) { dev[ndev].abs = 1; ioctl(fd, EVIOCGABS(ABS_X), &dev[ndev].ax); ioctl(fd, EVIOCGABS(ABS_Y), &dev[ndev].ay); }
+        char name[80] = "?"; ioctl(fd, EVIOCGNAME(sizeof name), name);
+        fprintf(stderr, "plat: input %s: %s%s\n", p, name, is_abs ? " (touch/pointer)" : "");
+        ndev++;
+    }
+    closedir(d);
+}
+
+/* keyboard key -> button. Arrows = d-pad; Enter/Space/X = A; Esc/Backspace/Z = B; Delete/S = X; Insert/A = Y;
+   PgUp/Q/Shift+Tab = L1; PgDn/W/Tab = R1; Home = L2; End = R2; Ctrl+Enter/F5 = START; F1/` = SELECT; F10/Menu/Power = MENU */
+static int map_key(int code) {
+    if (text_mode == 2) {   /* a text editor: only navigation keys are buttons */
+        switch (code) {
+        case KEY_UP: return K_UP; case KEY_DOWN: return K_DOWN; case KEY_LEFT: return K_LEFT; case KEY_RIGHT: return K_RIGHT;
+        case KEY_HOME: return K_L2; case KEY_END: return K_R2; case KEY_PAGEUP: return K_L1; case KEY_PAGEDOWN: return K_R1;
+        case KEY_ESC: return K_B;
+        case KEY_F10: case KEY_MENU: case KEY_COMPOSE: return K_MENU;
+        case KEY_F1: return K_SELECT;
+        default: return 0;
+        }
+    }
+    if (text_mode) {
+        switch (code) {
+        case KEY_UP: return K_UP; case KEY_DOWN: return K_DOWN; case KEY_LEFT: return K_LEFT; case KEY_RIGHT: return K_RIGHT;
+        case KEY_ENTER: case KEY_KPENTER: return K_START;
+        case KEY_BACKSPACE: return K_B;
+        case KEY_ESC: return K_MENU;
+        case KEY_SPACE: return K_Y;
+        case KEY_F1: return K_SELECT;
+        default: return 0;
+        }
+    }
+    switch (code) {
+    case KEY_UP: return K_UP; case KEY_DOWN: return K_DOWN; case KEY_LEFT: return K_LEFT; case KEY_RIGHT: return K_RIGHT;
+    case KEY_ENTER: case KEY_KPENTER: return mod_ctrl || mod_shift ? K_START : K_A;
+    case KEY_SPACE: case KEY_X: case BTN_SOUTH: return K_A;
+    case KEY_ESC: case KEY_BACKSPACE: case KEY_Z: case BTN_EAST: case KEY_BACK: return K_B;
+    case KEY_DELETE: case KEY_S: case BTN_WEST: return K_X;
+    case KEY_INSERT: case KEY_A: case BTN_NORTH: return K_Y;
+    case KEY_PAGEUP: case KEY_Q: case BTN_TL: return K_L1;
+    case KEY_PAGEDOWN: case KEY_W: case BTN_TR: return K_R1;
+    case KEY_TAB: return mod_shift ? K_L1 : K_R1;
+    case KEY_HOME: case BTN_TL2: return K_L2;
+    case KEY_END: case BTN_TR2: return K_R2;
+    case KEY_F5: case BTN_START: return K_START;
+    case KEY_F1: case KEY_GRAVE: case KEY_RIGHTCTRL: case BTN_SELECT: return K_SELECT;
+    case KEY_F10: case KEY_MENU: case KEY_COMPOSE: case BTN_MODE: case KEY_POWER: return K_MENU;
+    default: return 0;
+    }
+}
+/* US layout, for typing into search boxes */
+static int key_char(int code, int shift) {
+    static const char *lo = "\0\0" "1234567890-=" "\0\0" "qwertyuiop[]" "\0\0" "asdfghjkl;'`" "\0" "\\zxcvbnm,./";
+    static const char *hi = "\0\0" "!@#$%^&*()_+" "\0\0" "QWERTYUIOP{}" "\0\0" "ASDFGHJKL:\"~" "\0" "|ZXCVBNM<>?";
+    if (code >= KEY_1 && code <= KEY_SLASH) { char c = (shift ? hi : lo)[code]; return (unsigned char)c; }
+    return 0;
+}
+static void sys_key(int code) {   /* keys the system handles for every app */
+    if (code == KEY_VOLUMEUP) { if (system("amixer -q sset Master 5%+ unmute >/dev/null 2>&1")) {} }
+    else if (code == KEY_VOLUMEDOWN) { if (system("amixer -q sset Master 5%- >/dev/null 2>&1")) {} }
+    else if (code == KEY_MUTE) { if (system("amixer -q sset Master toggle >/dev/null 2>&1")) {} }
+    else if (code == KEY_BRIGHTNESSUP) { if (system("atv-brightness up >/dev/null 2>&1")) {} }
+    else if (code == KEY_BRIGHTNESSDOWN) { if (system("atv-brightness down >/dev/null 2>&1")) {} }
+}
+
+static void tap(int vx, int vy) {
+    for (int i = ui_nhits_live - 1; i >= 0; i--) {
+        UHit *h = &ui_hits_live[i];
+        if (vx < h->x || vy < h->y || vx >= h->x + h->w || vy >= h->y + h->h) continue;
+        for (int k = 0; k < h->n1; k++) push_press(uk_to_k(h->mv1));
+        for (int k = 0; k < h->n2; k++) push_press(uk_to_k(h->mv2));
+        if (h->act) push_press(uk_to_k(h->act));
+        return;
+    }
+    if (ui_nhits_live == 0) push_press(K_A);   /* nothing tappable drawn (a playing video): tap = A */
+}
+static void touch_release(int i) {
+    int dx = dev[i].x - dev[i].x0, dy = dev[i].y - dev[i].y0;
+    double dt = mono() - dev[i].t0;
+    int vs = UI_VS > 0 ? UI_VS : 2, row = UROWH * vs;
+    if (abs(dx) < SW / 30 && abs(dy) < SH / 30) {
+        if (dt > 0.7) push_press(K_Y);             /* long press = Y (save) */
+        else tap(dev[i].x0 / vs, dev[i].y0 / vs);
+    } else if (abs(dx) > abs(dy)) push_press(dx < 0 ? K_RIGHT : K_LEFT);
+    else { int n = abs(dy) / row; if (n < 1) n = 1; if (n > 30) n = 30; for (int k = 0; k < n; k++) push_press(dy < 0 ? K_DOWN : K_UP); }
+}
+static int scale_abs(int v, struct input_absinfo *a, int size) {
+    int range = a->maximum - a->minimum;
+    if (range <= 0) return v;
+    int r = (int)((long long)(v - a->minimum) * size / range);
+    return r < 0 ? 0 : r >= size ? size - 1 : r;
+}
+static void read_inputs(void) {
+    if (mono() - last_scan > 2.0) scan_inputs();
+    for (int i = 0; i < ndev; i++) {
+        struct input_event ev[32];
+        for (;;) {
+            ssize_t n = read(dev[i].fd, ev, sizeof ev);
+            if (n < 0 && errno == ENODEV) { close(dev[i].fd); dev[i] = dev[--ndev]; i--; break; }
+            if (n <= 0) break;
+            for (int k = 0; k < (int)(n / (ssize_t)sizeof ev[0]); k++) {
+                struct input_event *e = &ev[k];
+                if (e->type == EV_ABS && dev[i].abs) {
+                    if (e->code == ABS_X) dev[i].x = scale_abs(e->value, &dev[i].ax, SW);
+                    else if (e->code == ABS_Y) dev[i].y = scale_abs(e->value, &dev[i].ay, SH);
+                } else if (e->type == EV_KEY && dev[i].abs && (e->code == BTN_TOUCH || e->code == BTN_LEFT || e->code == BTN_STYLUS)) {
+                    if (e->value == 1 && !dev[i].down) { dev[i].down = 1; dev[i].pending_down = 1; }
+                    else if (e->value == 0 && dev[i].down) { dev[i].down = 0; touch_release(i); }
+                } else if (e->type == EV_SYN && dev[i].pending_down) {   /* position of the press is known by now */
+                    dev[i].pending_down = 0; dev[i].x0 = dev[i].x; dev[i].y0 = dev[i].y; dev[i].t0 = mono();
+                } else if (e->type == EV_KEY) {
+                    int c = e->code;
+                    if (c == KEY_LEFTSHIFT || c == KEY_RIGHTSHIFT) mod_shift = e->value != 0;
+                    if (c == KEY_LEFTCTRL || c == KEY_RIGHTCTRL) mod_ctrl = e->value != 0;
+                    if (c == KEY_LEFTALT || c == KEY_RIGHTALT) mod_alt = e->value != 0;
+                    if (e->value == 2) continue;                    /* our own repeat, like SDL 1.2 */
+                    if (e->value == 0 && (rep_key & K_TEXT) && c == rep_code) rep_key = 0;   /* a typed letter let go */
+                    if (e->value == 1) {
+                        if ((mod_ctrl && c == KEY_Q) || (mod_alt && c == KEY_F4)) { push_quit(); continue; }
+                        sys_key(c);
+                        if (c == KEY_SYSRQ || c == KEY_F12) { plat_screenshot(); continue; }
+                        if (text_mode == 2 && mod_ctrl && c == KEY_S) { push_press(K_START); continue; }
+                        if (text_mode && !mod_ctrl && !mod_alt) {
+                            int ch = key_char(c, mod_shift);
+                            if (text_mode == 2) {
+                                if (c == KEY_SPACE) ch = ' ';
+                                else if (c == KEY_ENTER || c == KEY_KPENTER) ch = '\n';
+                                else if (c == KEY_BACKSPACE) ch = 8;
+                                else if (c == KEY_DELETE) ch = 127;
+                                else if (c == KEY_TAB) ch = '\t';
+                            }
+                            if (ch) { push_press(K_TEXT | ch); rep_key = K_TEXT | ch; rep_code = c; rep_next = mono() + rep_delay / 1000.0; continue; }
+                        }
+                    }
+                    int k2 = map_key(c);
+                    if (c == KEY_RIGHTCTRL && !text_mode) k2 = K_SELECT;
+                    if (!k2) continue;
+                    push_key(k2, e->value != 0);
+                    if (e->value == 1) { rep_key = k2; rep_next = mono() + rep_delay / 1000.0; }
+                    else if (rep_key == k2) rep_key = 0;
+                }
+            }
+        }
+    }
+    if (rep_key && rep_delay > 0) {
+        double t = mono();
+        if (t >= rep_next) { push_key(rep_key, 1); rep_next = t + (rep_int > 0 ? rep_int : 50) / 1000.0; }
+    } else if (rep_key && (rep_key & K_TEXT)) rep_key = 0;
+}
+
+/* headless scripted keys */
+static const char *hk_list; static double hk_next = 0; static int hk_delay = 400;
+static void headless_keys(void) {
+    if (!hk_list || !*hk_list || mono() < hk_next) return;
+    char tok[40]; int n = 0;
+    while (*hk_list && *hk_list != ',' && n < 39) tok[n++] = *hk_list++;
+    tok[n] = 0; if (*hk_list == ',') hk_list++;
+    hk_next = mono() + hk_delay / 1000.0;
+    static const struct { const char *n; int k; } M[] = { { "UP", K_UP }, { "DOWN", K_DOWN }, { "LEFT", K_LEFT }, { "RIGHT", K_RIGHT },
+        { "A", K_A }, { "B", K_B }, { "X", K_X }, { "Y", K_Y }, { "L1", K_L1 }, { "R1", K_R1 }, { "L2", K_L2 }, { "R2", K_R2 },
+        { "START", K_START }, { "SELECT", K_SELECT }, { "MENU", K_MENU } };
+    if (!strcmp(tok, "QUIT")) { push_quit(); return; }
+    if (!strcmp(tok, "WAIT")) return;
+    if (!strcmp(tok, "SHOT")) { plat_screenshot(); return; }
+    if (!strcmp(tok, "NL")) { push_press(K_TEXT | '\n'); return; }
+    if (!strcmp(tok, "BS")) { push_press(K_TEXT | 8); return; }
+    if (tok[0] == 'C' && tok[1] == ':') { for (const char *q = tok + 2; *q; q++) push_press(K_TEXT | (*q == '_' ? ' ' : (unsigned char)*q)); return; }   /* C:text types it */
+    if (tok[0] == 'T' && tok[1] == ':') {   /* T:x:y = tap at virtual x,y */
+        int x = atoi(tok + 2); const char *c = strchr(tok + 2, ':'); int y = c ? atoi(c + 1) : 0;
+        tap(x, y); return;
+    }
+    for (unsigned i = 0; i < sizeof M / sizeof M[0]; i++) if (!strcmp(tok, M[i].n)) push_press(M[i].k);
+}
+
+/* ======================= SDL 1.2 API ======================= */
+static void on_signal(int s) { tty_restore(); kms_close(); signal(s, SIG_DFL); raise(s); }
+int SDL_Init(Uint32 f) {
+    headless = getenv("ATV_HEADLESS") != 0;
+    if (headless) { hk_list = getenv("ATV_KEYS"); const char *d = getenv("ATV_KEYDELAY"); if (d) hk_delay = atoi(d); hk_next = mono() + 1.0; }
+    if (f & SDL_INIT_VIDEO) {
+        tty_setup();
+        signal(SIGTERM, on_signal); signal(SIGINT, on_signal); signal(SIGSEGV, on_signal); signal(SIGABRT, on_signal); signal(SIGHUP, on_signal);
+        if (!headless) scan_inputs();
+    }
+    return 0;
+}
+int SDL_InitSubSystem(Uint32 f) { (void)f; return 0; }
+void SDL_Quit(void) { if (getenv("OKOS") && !getenv("OKOS_TEXT_AFTER")) handoff = 1; SDL_CloseAudio(); kms_close(); tty_restore(); handoff = 0; for (int i = 0; i < ndev; i++) close(dev[i].fd); ndev = 0; }
+
+SDL_Surface *SDL_SetVideoMode(int w, int h, int bpp, Uint32 flags) {
+    (void)bpp; (void)flags;
+    if (drm_fd < 0 && !shadow) {
+        if (headless) {
+            const char *r = getenv("ATV_RES");
+            SW = r ? atoi(r) : w; SH = r && strchr(r, 'x') ? atoi(strchr(r, 'x') + 1) : h;
+            shadow = calloc((size_t)SW * SH, 4);
+        } else if (kms_open() < 0) return 0;
+    }
+    surf.format = &pf; surf.w = SW; surf.h = SH;
+    surf.pitch = headless ? SW * 4 : (int)fb[0].pitch;
+    surf.pixels = headless ? (void *)shadow : fb[fb_cur ^ 1].map;
+    /* 3x on 1280x768-class screens, 2x on the Miyoo's 640x480 */
+    if (!getenv("ATV_VS")) UI_VS = SH >= 700 ? 3 : 2; else UI_VS = atoi(getenv("ATV_VS"));
+    UI_TS = getenv("ATV_TS") ? atoi(getenv("ATV_TS")) : (UI_VS == 3 ? 4 : UI_VS * 3 / 2);
+    return &surf;
+}
+int SDL_LockSurface(SDL_Surface *s) {
+    if (headless) return 0;
+    if (flip_pending) wait_flip();
+    s->pixels = fb[fb_cur ^ 1].map; s->pitch = (int)fb[fb_cur ^ 1].pitch;
+    return 0;
+}
+void SDL_UnlockSurface(SDL_Surface *s) { (void)s; }
+
+
+/* ======================= screenshots ======================= */
+/* PrtSc or F12 in any okOS app: the screen as a PNG in ~/Pictures/Screenshots */
+#define STB_IMAGE_WRITE_IMPLEMENTATION
+#define STBIW_ZLIB_COMPRESS_LEVEL 5
+#include "stb_image_write.h"
+typedef struct { unsigned char *rgb; int w, h; char path[600]; } Shot;
+static volatile double shot_flash = -10; static volatile int shot_ok = 1;
+static void *shot_thread(void *a) {
+    Shot *s = a;
+    shot_ok = stbi_write_png(s->path, s->w, s->h, 3, s->rgb, s->w * 3) != 0;
+    if (shot_ok) fprintf(stderr, "plat: screenshot %s\n", s->path);
+    free(s->rgb); free(s);
+    return 0;
+}
+void plat_screenshot(void) {
+    const uint8_t *src; int pitch;
+    if (headless) { src = (const uint8_t *)shadow; pitch = SW * 4; }
+    else { if (!fb[fb_cur].map) return; src = fb[fb_cur].map; pitch = (int)fb[fb_cur].pitch; }
+    if (!src) return;
+    Shot *s = calloc(1, sizeof *s); if (!s) return;
+    s->w = SW; s->h = SH; s->rgb = malloc((size_t)SW * SH * 3);
+    if (!s->rgb) { free(s); return; }
+    for (int y = 0; y < SH; y++) {
+        const uint32_t *row = (const uint32_t *)(src + (size_t)y * pitch);
+        unsigned char *o = s->rgb + (size_t)y * SW * 3;
+        for (int x = 0; x < SW; x++) { uint32_t v = row[x]; o[3 * x] = v >> 16; o[3 * x + 1] = v >> 8; o[3 * x + 2] = v; }
+    }
+    const char *h = getenv("HOME"); if (!h) h = "/tmp";
+    char dir[500]; snprintf(dir, sizeof dir, "%s/Pictures", h); mkdir(dir, 0755);
+    snprintf(dir, sizeof dir, "%s/Pictures/Screenshots", h); mkdir(dir, 0755);
+    time_t tt = time(0); struct tm tmv; localtime_r(&tt, &tmv);
+    char stamp[40]; strftime(stamp, sizeof stamp, "%Y-%m-%d %H.%M.%S", &tmv);
+    snprintf(s->path, sizeof s->path, "%s/okOS %s.png", dir, stamp);
+    for (int i = 2; access(s->path, F_OK) == 0 && i < 100; i++) snprintf(s->path, sizeof s->path, "%s/okOS %s (%d).png", dir, stamp, i);
+    shot_flash = mono();
+    pthread_t th;
+    if (pthread_create(&th, 0, shot_thread, s) == 0) pthread_detach(th); else { free(s->rgb); free(s); }
+}
+/* a white flash, then a little camera in the corner for a moment */
+static void shot_feedback(uint8_t *base, int pitch) {
+    double age = mono() - shot_flash;
+    if (age < 0 || age > 1.6) return;
+    int s = SH >= 700 ? 3 : 2;
+    if (age < 0.18) {
+        int b = 4 * s;
+        for (int y = 0; y < SH; y++) {
+            uint32_t *row = (uint32_t *)(base + (size_t)y * pitch);
+            if (y < b || y >= SH - b) for (int x = 0; x < SW; x++) row[x] = 0xffffff;
+            else { for (int x = 0; x < b; x++) row[x] = row[SW - 1 - x] = 0xffffff; }
+        }
+    }
+    static const char *CAM[8] = { "...oooo.....", "ooowwwwooooo", "owwwwwwwwwwo", "owwwoooowwwo", "owwowwwwowwo", "owwowwwwowwo", "owwwoooowwwo", "oooooooooooo" };
+    uint32_t ink = shot_ok ? 0x1a1a2e : 0xff4d5e;
+    int x0 = SW - (12 + 24) * s, y0 = 2 * s;
+    for (int j = -1; j <= 8; j++) for (int i = -1; i <= 12; i++) {
+        uint32_t c;
+        if (j < 0 || j > 7 || i < 0 || i > 11) c = 0x7dffa0;                     /* green rim */
+        else c = CAM[j][i] == 'o' ? ink : CAM[j][i] == 'w' ? 0xfff4e0 : 0x7dffa0;
+        for (int yy = 0; yy < s; yy++) {
+            int py = y0 + (j + 1) * s + yy; if (py >= SH) continue;
+            uint32_t *row = (uint32_t *)(base + (size_t)py * pitch);
+            for (int xx = 0; xx < s; xx++) { int px = x0 + (i + 1) * s + xx; if (px >= 0 && px < SW) row[px] = c; }
+        }
+    }
+}
+/* ======================= battery ======================= */
+/* percent of the first battery (-1 = none); *discharging is set. Cached for 10 s.
+   OKOS_FAKE_BAT="8,Discharging" pretends, for testing. */
+int plat_battery(int *discharging) {
+    static double at = -100; static int pct = -1, dis = 0;
+    double t = mono();
+    if (t - at >= 10) {
+        at = t; pct = -1; dis = 0;
+        const char *fake = getenv("OKOS_FAKE_BAT");
+        if (fake) { pct = atoi(fake); const char *c = strchr(fake, ','); dis = !c || !strncmp(c + 1, "Dis", 3); }
+        else {
+            DIR *d = opendir("/sys/class/power_supply");
+            if (d) {
+                struct dirent *e;
+                while ((e = readdir(d))) {
+                    if (strncmp(e->d_name, "BAT", 3)) continue;
+                    char p[300], v[32] = "", s[32] = "";
+                    snprintf(p, sizeof p, "/sys/class/power_supply/%s/capacity", e->d_name);
+                    FILE *f = fopen(p, "r"); if (f) { if (!fgets(v, sizeof v, f)) v[0] = 0; fclose(f); }
+                    snprintf(p, sizeof p, "/sys/class/power_supply/%s/status", e->d_name);
+                    f = fopen(p, "r"); if (f) { if (!fgets(s, sizeof s, f)) s[0] = 0; fclose(f); }
+                    if (v[0]) { pct = atoi(v); dis = !strncmp(s, "Discharging", 11); }
+                    break;
+                }
+                closedir(d);
+            }
+        }
+    }
+    if (discharging) *discharging = dis;
+    return pct;
+}
+/* a small blinking battery in the top-right corner of every okOS screen when it's nearly flat */
+static void battery_badge(uint8_t *base, int pitch) {
+    int dis = 0, pct = plat_battery(&dis);
+    if (pct < 0 || pct > 10 || !dis || getenv("OKOS_NO_BAT_BADGE")) return;
+    int s = SH >= 700 ? 3 : 2, bw = 16, bh = 8;
+    int x0 = SW - (bw + 3) * s, y0 = 2 * s;
+    int on = ((long)(mono() * 2)) & 1;
+    static const uint32_t INK = 0x1a1a2e, BODY = 0xfff4e0, RED = 0xff4d5e;
+    for (int j = -1; j <= bh; j++) for (int i = -1; i <= bw + 1; i++) {
+        uint32_t c;
+        int edge = j == -1 || j == bh || i == -1 || i == bw + 1;
+        if (i == bw + 1 && (j < 2 || j > bh - 3)) continue;           /* the nub is shorter */
+        if (edge) c = INK;
+        else if (i == bw) c = (j >= 2 && j <= bh - 3) ? BODY : INK;  /* nub */
+        else if (j == 0 || j == bh - 1 || i == 0 || i == bw - 1) c = BODY;
+        else if (i <= 3 && on) c = RED;
+        else c = INK;
+        for (int yy = 0; yy < s; yy++) {
+            int py = y0 + j * s + yy; if (py < 0 || py >= SH) continue;
+            uint32_t *row = (uint32_t *)(base + (size_t)py * pitch);
+            for (int xx = 0; xx < s; xx++) { int px = x0 + i * s + xx; if (px >= 0 && px < SW) row[px] = c; }
+        }
+    }
+}
+int SDL_Flip(SDL_Surface *s) {
+    (void)s;
+    ui_hits_commit();
+    if (headless) { battery_badge((uint8_t *)shadow, SW * 4); shot_feedback((uint8_t *)shadow, SW * 4); }
+    else if (fb[fb_cur ^ 1].map) { battery_badge(fb[fb_cur ^ 1].map, (int)fb[fb_cur ^ 1].pitch); shot_feedback(fb[fb_cur ^ 1].map, (int)fb[fb_cur ^ 1].pitch); }
+    if (headless) {
+        const char *shot = getenv("ATV_SHOT");
+        if (shot) {
+            char tmp[300]; snprintf(tmp, sizeof tmp, "%s.tmp", shot);
+            FILE *f = fopen(tmp, "wb");
+            if (f) {
+                fprintf(f, "P6\n%d %d\n255\n", SW, SH);
+                unsigned char *row = malloc((size_t)SW * 3);
+                for (int y = 0; y < SH; y++) { for (int x = 0; x < SW; x++) { uint32_t v = shadow[y * SW + x]; row[x * 3] = v >> 16; row[x * 3 + 1] = v >> 8; row[x * 3 + 2] = v; } fwrite(row, 1, (size_t)SW * 3, f); }
+                free(row); fclose(f); rename(tmp, shot);
+            }
+        }
+        return 0;
+    }
+    int next = fb_cur ^ 1;
+    if (use_flip && drmModePageFlip(drm_fd, crtc_id, fb[next].fb, DRM_MODE_PAGE_FLIP_EVENT, 0) == 0) flip_pending = 1;
+    else { use_flip = 0; drmModeSetCrtc(drm_fd, crtc_id, fb[next].fb, 0, 0, &conn_id, 1, &mode); }
+    fb_cur = next;
+    return 0;
+}
+int SDL_PollEvent(SDL_Event *e) {
+    if (eq_r == eq_w) { if (headless) headless_keys(); else read_inputs(); }
+    if (eq_r == eq_w) return 0;
+    *e = evq[eq_r]; eq_r = (eq_r + 1) % EQ;
+    return 1;
+}
+int SDL_EnableKeyRepeat(int delay, int interval) { rep_delay = delay; rep_int = interval; if (!delay) rep_key = 0; return 0; }
+int SDL_ShowCursor(int on) { (void)on; return 0; }
+
+/* ======================= sound: ALSA ======================= */
+static struct { snd_pcm_t *pcm; pthread_t th; pthread_mutex_t mu; int run, paused, frames, fake; SDL_AudioSpec spec; } AU = { .mu = PTHREAD_MUTEX_INITIALIZER };
+static void *audio_thread(void *a) {
+    (void)a;
+    int bytes = AU.frames * 4;
+    uint8_t *buf = malloc((size_t)bytes);
+    while (AU.run) {
+        if (AU.paused) { memset(buf, 0, (size_t)bytes); }
+        else { pthread_mutex_lock(&AU.mu); AU.spec.callback(AU.spec.userdata, buf, bytes); pthread_mutex_unlock(&AU.mu); }
+        if (AU.fake) { usleep((useconds_t)((long long)AU.frames * 1000000 / AU.spec.freq)); continue; }
+        int off = 0;
+        while (off < AU.frames && AU.run) {
+            snd_pcm_sframes_t r = snd_pcm_writei(AU.pcm, buf + off * 4, (snd_pcm_uframes_t)(AU.frames - off));
+            if (r < 0) { if (snd_pcm_recover(AU.pcm, (int)r, 1) < 0) { usleep(10000); break; } continue; }
+            off += (int)r;
+        }
+    }
+    free(buf);
+    return 0;
+}
+int SDL_OpenAudio(SDL_AudioSpec *want, SDL_AudioSpec *got) {
+    if (AU.pcm) return -1;
+    const char *devname = getenv("ATV_AUDIO"); if (!devname) devname = "default";
+    if (!strcmp(devname, "fake")) {   /* testing without a sound card: a silent device that plays in real time */
+        AU.spec = *want; AU.spec.freq = want->freq > 0 ? want->freq : 44100; AU.spec.channels = 2;
+        AU.frames = want->samples ? want->samples : 1024; AU.spec.samples = (Uint16)AU.frames; AU.spec.size = (Uint32)AU.frames * 4;
+        if (got) *got = AU.spec;
+        AU.fake = 1; AU.paused = 1; AU.run = 1; AU.pcm = (snd_pcm_t *)1;
+        if (pthread_create(&AU.th, 0, audio_thread, 0)) { AU.pcm = 0; return -1; }
+        return 0;
+    }
+    if (snd_pcm_open(&AU.pcm, devname, SND_PCM_STREAM_PLAYBACK, 0) < 0) { AU.pcm = 0; fprintf(stderr, "plat: no sound device\n"); return -1; }
+    int rate = want->freq > 0 ? want->freq : 44100;
+    if (snd_pcm_set_params(AU.pcm, SND_PCM_FORMAT_S16_LE, SND_PCM_ACCESS_RW_INTERLEAVED, 2, (unsigned)rate, 1, 60000) < 0) {
+        snd_pcm_close(AU.pcm); AU.pcm = 0; return -1;
+    }
+    AU.spec = *want; AU.spec.freq = rate; AU.spec.channels = 2;
+    AU.frames = want->samples ? want->samples : 1024;
+    AU.spec.samples = (Uint16)AU.frames; AU.spec.size = (Uint32)AU.frames * 4;
+    if (got) *got = AU.spec;
+    AU.paused = 1; AU.run = 1;
+    if (pthread_create(&AU.th, 0, audio_thread, 0)) { snd_pcm_close(AU.pcm); AU.pcm = 0; return -1; }
+    return 0;
+}
+void SDL_PauseAudio(int p) { AU.paused = p; }
+void SDL_CloseAudio(void) {
+    if (!AU.pcm) return;
+    AU.run = 0; pthread_join(AU.th, 0);
+    if (!AU.fake) { snd_pcm_drop(AU.pcm); snd_pcm_close(AU.pcm); }
+    AU.pcm = 0; AU.fake = 0;
+}
+void SDL_LockAudio(void) { pthread_mutex_lock(&AU.mu); }
+void SDL_UnlockAudio(void) { pthread_mutex_unlock(&AU.mu); }
+
+/* ======================= handing the screen to another program (the home shell) ======================= */
+void plat_suspend(void) {
+    SDL_CloseAudio();
+    handoff = 1;
+    if (!headless) kms_close();
+    tty_restore();
+    handoff = 0;
+    for (int i = 0; i < ndev; i++) close(dev[i].fd);
+    ndev = 0; rep_key = 0; mod_shift = mod_ctrl = mod_alt = 0;
+}
+int plat_resume(void) {
+    tty_setup();
+    eq_r = eq_w = 0;
+    if (!headless) { if (kms_open() < 0) return -1; scan_inputs(); }
+    return 0;
+}
+/* the screen size, once SDL_SetVideoMode ran */
+void plat_size(int *w, int *h) { *w = SW; *h = SH; }
+
+/* 1 = the display we opened went away (e.g. the firmware framebuffer was replaced by the real GPU driver) */
+int plat_display_gone(void) { return !headless && drm_fd >= 0 && access(drm_path, F_OK) != 0; }

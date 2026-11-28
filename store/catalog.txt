@@ -1,0 +1,36 @@
+# okOS Store catalog
+# Host this file (and the packages) somewhere; the Store reads it from /etc/okos/store.url
+# (default https://okcyborg.com/okos/catalog.txt). tools/pack_app.sh makes packages and prints entries.
+# Entries:  [Name] then id, version, category (Apps or Games), by, description, url, size, sha256.
+
+[ArchiveTV]
+id = ArchiveTV
+version = 0.2
+category = Apps
+by = @0kCyb0rg
+description = Browse, download and watch Internet Archive videos.
+url = ArchiveTV-0.2.tar.gz
+
+[Radio]
+id = Radio
+version = 0.2
+category = Apps
+by = @0kCyb0rg
+description = Internet radio from around the world, with a station browser.
+url = Radio-0.2.tar.gz
+
+[Store]
+id = Store
+version = 0.1
+category = Apps
+by = @0kCyb0rg
+description = This store.
+url = Store-0.1.tar.gz
+
+[Pixel]
+id = Pixel
+version = 0.1
+category = Apps
+by = @0kCyb0rg
+description = Edit okOS's pixel art: the laptop, the TV and the icons.
+url = Pixel-0.1.tar.gz

@@ -1,0 +1,6 @@
+build/
+dbg/
+out/
+*.o
+apps/archivetv/music/music.raw
+apps/archivetv/overlays/scanv_1280x768.ovl

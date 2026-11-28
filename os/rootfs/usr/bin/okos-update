@@ -1,0 +1,96 @@
+#!/bin/sh
+# okos-update: updates okOS itself (the home screen, apps, look and system bits), separate from
+# Ubuntu's own package updates. Releases live on GitHub; each one has a small update bundle.
+#
+#   okos-update check             prints "UPDATE <version> <bytes>", "UPTODATE <version>" or "OFFLINE"
+#   okos-update install [file]    (as root) installs the latest release, or a bundle file from a USB stick;
+#                                 progress goes to /run/okos-update.status as STEP/PCT/DONE/FAIL lines
+#
+# A bundle is okos-update-<version>.tar.gz: root/ (files to put in place), packages.txt (packages it
+# needs), post.sh (run after), version.txt.
+set -u
+URL=${OKOS_UPDATES:-https://github.com/0kcyb0rg/okos/releases/latest/download}
+STATUS=/run/okos-update.status
+CACHE=/var/cache/okos-update
+STAGE=/var/lib/okos-update/stage
+
+current() { ( . /etc/os-release 2>/dev/null; echo "${VERSION_ID:-0}" ); }
+newer() { [ "$1" != "$2" ] && [ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | tail -n1)" = "$2" ]; }   # is $2 newer than $1
+say() { echo "$*" >> "$STATUS"; echo "$*"; }
+fail() { say "FAIL $*"; exit 1; }
+
+latest() {   # sets LV (version), LF (file), LS (sha256), LZ (size)
+    T=$(mktemp) || return 1
+    curl -fsSL --max-time 25 -o "$T" "$URL/latest.txt" 2>/dev/null || { rm -f "$T"; return 1; }
+    LV=$(sed -n 's/^version //p' "$T"); LF=$(sed -n 's/^file //p' "$T")
+    LS=$(sed -n 's/^sha256 //p' "$T"); LZ=$(sed -n 's/^size //p' "$T")
+    rm -f "$T"
+    [ -n "$LV" ] && [ -n "$LF" ] && [ -n "$LS" ]
+}
+
+case "${1:-}" in
+check)
+    latest || { echo OFFLINE; exit 0; }
+    if newer "$(current)" "$LV"; then echo "UPDATE $LV ${LZ:-0}"; else echo "UPTODATE $(current)"; fi
+    ;;
+install)
+    [ "$(id -u)" = 0 ] || exec sudo -n "$0" "$@"
+    : > "$STATUS"; chmod 644 "$STATUS"
+    mkdir -p "$CACHE"
+    if [ -n "${2:-}" ]; then
+        B=$2; [ -f "$B" ] || fail "That file isn't there."
+        say "STEP Checking the update"
+        if [ -f "$B.sha256" ]; then (cd "$(dirname "$B")" && sha256sum -c "$(basename "$B").sha256" >/dev/null 2>&1) || fail "The update file is damaged."; fi
+    else
+        say "STEP Looking for the update"
+        latest || fail "Couldn't reach the update server."
+        newer "$(current)" "$LV" || { say "DONE $(current)"; exit 0; }
+        B=$CACHE/$LF; rm -f "$B"
+        say "STEP Downloading okOS $LV"
+        curl -fsSL --retry 2 --max-time 1800 -o "$B" "$URL/$LF" &
+        P=$!
+        while kill -0 $P 2>/dev/null; do
+            if [ -n "${LZ:-}" ] && [ "$LZ" -gt 0 ] && [ -f "$B" ]; then say "PCT $(( $(stat -c %s "$B") * 100 / LZ ))"; fi
+            sleep 1
+        done
+        wait $P || fail "The download didn't finish."
+        say "STEP Checking the update"
+        echo "$LS  $B" | sha256sum -c - >/dev/null 2>&1 || { rm -f "$B"; fail "The download is damaged. Try again."; }
+    fi
+    say "PCT 0"
+    say "STEP Unpacking"
+    rm -rf "$STAGE"; mkdir -p "$STAGE"
+    tar -xzf "$B" -C "$STAGE" || fail "Couldn't unpack the update."
+    [ -d "$STAGE/root" ] || fail "That isn't an okOS update."
+    NV=$(cat "$STAGE/version.txt" 2>/dev/null || echo "?")
+    if [ -f "$STAGE/packages.txt" ]; then
+        MISSING=""
+        for p in $(grep -v '^#' "$STAGE/packages.txt" | grep -v '^linux-'); do
+            dpkg-query -W -f='${Status}' "$p" 2>/dev/null | grep -q "ok installed" || MISSING="$MISSING $p"
+        done
+        if [ -n "$MISSING" ]; then
+            say "STEP Getting new parts:$MISSING"
+            DEBIAN_FRONTEND=noninteractive apt-get -q update >/dev/null 2>&1
+            DEBIAN_FRONTEND=noninteractive apt-get -y -q install $MISSING >/dev/null 2>&1 || fail "Couldn't get$MISSING (needs the internet)."
+        fi
+    fi
+    say "PCT 60"
+    say "STEP Installing okOS $NV"
+    # apps are swapped as a whole folder, so removed files don't linger
+    if [ -d "$STAGE/root/opt/okos/apps" ]; then
+        rm -rf /opt/okos/apps.new /opt/okos/apps.old
+        mv "$STAGE/root/opt/okos/apps" /opt/okos/apps.new
+        [ -d /opt/okos/apps ] && mv /opt/okos/apps /opt/okos/apps.old
+        mv /opt/okos/apps.new /opt/okos/apps && rm -rf /opt/okos/apps.old
+    fi
+    cp -a --remove-destination "$STAGE/root/." / 2>/run/okos-update.err || fail "Couldn't put the new files in place: $(head -c 120 /run/okos-update.err)"
+    say "PCT 90"
+    [ -f "$STAGE/post.sh" ] && sh "$STAGE/post.sh" >/dev/null 2>&1
+    rm -rf "$STAGE"; rm -f "$CACHE"/*.tar.gz
+    sync
+    say "PCT 100"
+    say "DONE $NV"
+    ;;
+*)
+    echo "usage: okos-update check | install [bundle.tar.gz]" >&2; exit 2 ;;
+esac

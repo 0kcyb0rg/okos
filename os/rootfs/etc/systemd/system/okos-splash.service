@@ -1,0 +1,15 @@
+[Unit]
+Description=okOS boot screen
+DefaultDependencies=no
+After=systemd-udev-trigger.service
+Wants=systemd-udev-trigger.service
+ConditionKernelCommandLine=!okos.nosplash
+
+[Service]
+Type=simple
+Environment=HOME=/root OKOS_THEME_FILE=/home/okos/.config/okos/theme
+ExecStart=/usr/bin/okos-home --splash
+TimeoutStopSec=2
+
+[Install]
+WantedBy=sysinit.target

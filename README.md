@@ -1,0 +1,190 @@
+# okOS (linux-ui)
+
+A tiny Linux where the whole interface is ArchiveTV's UI: the same windows, pixel font, button hints, TV mascot, sounds and four themes (Cute, Night, Game Boy, Plain). It's built for the Fujitsu LifeBook P1630 (1280×768) but runs on most x86-64 PCs.
+
+`okOS` is a working name. To change it, edit `OS_NAME` in `shell/home.c` and `VERSION`/os-release in `build_iso.sh`.
+
+## Try it
+
+1. Write `okos-0.1.iso` to a USB stick (balenaEtcher, Rufus in "DD image" mode, or `dd if=okos-0.1.iso of=/dev/sdX bs=4M`).
+2. On the P1630, press **F12** at the Fujitsu logo and pick the USB stick.
+3. The boot menu starts okOS after 3 seconds. You land on the hello screen, then the home screen.
+
+It's a live system: nothing is installed, and anything you download goes to RAM and is gone after a restart.
+
+## Controls
+
+Every app gets the Miyoo's buttons from the keyboard. Taps on the touchscreen press the button that a row, tab or footer hint stands for.
+
+| Button | Keys |
+|---|---|
+| D-pad | Arrow keys |
+| A | Enter, Space, X |
+| B | Esc, Backspace, Z |
+| X | Delete, S |
+| Y | Insert, A |
+| L / R (tabs) | PgUp / PgDn, Q / W, Shift+Tab / Tab |
+| L2 / R2 | Home / End |
+| START | Ctrl+Enter, F5 |
+| SELECT (theme) | F1, \` |
+| MENU (power) | F10, Menu key, power button |
+
+- In search boxes and password fields a real keyboard types directly.
+- Touch: tap = press, long press = Y (save), swipe up/down = scroll, swipe left/right = page or seek. Tapping the TV in the corner goes back.
+- Volume and brightness keys work everywhere. Ctrl+Q quits an app.
+- **PrtSc or F12 takes a screenshot** in any okOS app: the screen flashes, a little camera shows in the corner, and the picture lands in `~/Pictures/Screenshots` (open it in Files). The Terminal is the one exception, since it isn't drawn by okOS.
+
+## Apps
+
+- **ArchiveTV**: Internet Archive videos.
+- **Radio**: internet radio.
+  - Tabs: ★ Favorites, Stations (your `stations.m3u`) and Browse.
+  - Browse searches radio-browser.info by name, genre or country.
+  - Now Playing shows the song title when the station sends one, plus level bars in the theme's colours. Y saves a favorite, X turns the screen off.
+  - It's also the music player for Files: `radio <app> <data> --play list.m3u [index]` plays a list of files, shows each song's tags and length, and moves on by itself.
+- **Files**: your folders and USB sticks.
+  - Tabs: Files (starts in your home folder) and Drives (Home, Trash, Whole computer and any USB stick or SD card). A on a stick opens it; X on it ejects it safely.
+  - A opens: folders go in, pictures open in a viewer (L/R for the next one; small pixel art is zoomed crisp), text files open in a reader, music plays in Radio's music player (the whole folder, in order; L/R skips), and videos play in ArchiveTV.
+  - X is the actions menu: Copy, Move, Paste here, Rename, Delete, New folder, Show hidden files, Info. Delete goes to the trash (the standard Linux one, `~/.local/share/Trash`), where "Put back" returns it. A USB stick has no trash, so deleting there asks first.
+  - B goes up a folder. Each file kind has an icon (`file-folder`, `file-music`… sprites), so Pixel can redraw those too.
+- **Notes**: little text notes in `~/Notes`, typed on the laptop's keyboard.
+  - The list shows each note by its first line, newest first. A opens, X deletes (to the trash), and the top row starts a new note.
+  - In a note: type away. Arrows move, Home/End go to the line's start/end, PgUp/PgDn page, Ctrl+S saves, Esc saves and goes back. F10 opens a menu with an on-screen keyboard (for typing by touch), Delete and Theme. Notes also save by themselves every few seconds.
+  - Files can open any text file in Notes ("Edit in Notes" in the X menu). Notes are plain UTF-8 `.txt` files; the font only has Western European letters, so other scripts show as `?`.
+- **Terminal**: a full-screen shell in the theme's colours and the m5x7 font, with DejaVu Sans Mono for symbols m5x7 doesn't have. Type `exit` to go back home.
+- **Claude**: opens the terminal and starts Claude Code. The first time, it installs Claude Code with the official installer (`curl -fsSL https://claude.ai/install.sh | bash`), which needs Wi-Fi and a Pro/Max/Team/Enterprise or Console account. Officially Claude Code wants 4 GB+ RAM and the P1630 has 2 GB, so the installed system gets 2 GB of swap to help. If it won't run well, use Remote login from your Mac instead.
+- **Pixel**: edits okOS's pixel art, meaning the laptop mascot (every mood and frame), ArchiveTV's TV, and the gear and star icons.
+  - Each pixel is a colour role (outline, pink, screen, feet…), not a fixed colour, so one drawing works in all four themes. The right side previews the frame in Cute, Night, Game Boy and Plain at once.
+  - Keys: A paints (hold A and move to draw), X erases, B picks the colour under the cursor, Y undoes. L/R change colour and L2/R2 change frame. SELECT paints on all frames at once, which is handy for the body or the feet. START saves. Tapping a pixel or a swatch works too.
+  - Saving writes `~/.config/okos/sprites/<name>.spr`, and every okOS app picks it up within a second. "Back to the original" in MENU undoes it.
+- **Store**: installs okOS apps from a catalog, like Mixtape. A installs or updates, X removes, and Y refreshes the list. Installed apps land in `~/Apps` and appear on the home screen; a store copy replaces the built-in one.
+
+## Home screen
+
+- **Apps**: ArchiveTV, any app in `~/Apps`, and the Console. The Console is a real text terminal on tty2, in the m5x7 font and the current theme's colours. Alt+F1 brings you back.
+- **Wi-Fi**: networks via NetworkManager. A joins (the on-screen keyboard asks for the password), X rescans, and the top row turns Wi-Fi on and off.
+- **⚙ Settings**: theme, menu sounds, volume, brightness, time zone, battery saver, what closing the lid does, Remote login, System updates (installed systems only), About, and power (off, restart, sleep).
+  - **Time zone:** pick a region, then a city (type a letter to jump). The clock sets itself over Wi-Fi.
+  - **Battery saver:** Off, On battery (the default) or Always. When it's on, the CPU runs slower and the screen dims to 40% at most; the old brightness comes back when it turns off. The row turns green while it's active.
+  - **Closing the lid:** Sleeps (the default) or Keeps running, for music with the lid shut.
+
+Each app row has a small icon. Icons are sprites named `app-<folder>` (for example `app-radio`), so you can redraw them in Pixel. An app can pick a different one with `"sprite": "name"` in its config.json; apps without one get `app-default`.
+
+### Updating okOS
+
+okOS updates itself from this repo's [GitHub releases](https://github.com/0kcyb0rg/okos/releases), separately from Ubuntu's package updates:
+
+- **Settings → System updates** first looks for a newer okOS. If there is one, it shows the version and size, downloads it, checks it, installs it and restarts the home screen. Your files and settings stay. Then it carries on with Ubuntu's updates as before.
+- The Settings row says "okOS 0.9.1 ready" on its own when one comes out (it checks every few hours while online).
+- **No internet?** Put `okos-update-<version>.tar.gz` (and its `.sha256`) on a USB stick, open it in Files, press X and choose **Install this okOS update**.
+- From a terminal: `okos-update check`, `sudo okos-update install` or `sudo okos-update install /path/to/okos-update-<version>.tar.gz`.
+
+Each release has the ISO (for new installs), the update bundle (`okos-update-<version>.tar.gz`: okOS's own files, the packages it needs and a small post-install script) and `latest.txt`, which is what installed systems check. `./build_iso.sh image` makes all three in `out/`.
+
+### Sleep, battery and updates
+
+- **Sleep screen:** after 3 minutes without a key press, the laptop dozes off and drifts around the screen with the time under it. After 10 minutes the backlight turns off. Any key wakes it, and that key does nothing else. This only happens on the home screen, not while an app is open.
+- **Battery:** home warns once when the battery drops to 15% and again at 5%, while unplugged. At 10% or less, a small blinking battery appears in the top-right corner of every okOS screen, apps included.
+- **System updates:** checks Ubuntu for security and bug fixes, says how many there are, and installs them with progress. If a restart is needed, it offers one. The kernel stays at the version okOS was built with, so the boot menu keeps working. On the USB stick this is hidden, since changes there don't last.
+
+### Installing okOS
+
+On the USB stick, go to Settings and choose **Install okOS on this computer…**. Then:
+
+1. Pick the disk. The USB stick okOS is running from is never offered.
+2. Confirm twice, because the disk is erased.
+3. Wait about 10–20 minutes. Your files from the live session come along, including downloads, favorites, Store apps and Pixel edits.
+
+Take out the stick and restart. The installer:
+- sets up BIOS boot (like the P1630) or UEFI, whichever the computer uses;
+- creates 2 GB of swap;
+- installs the okOS boot menu.
+
+You can also run it by hand: `sudo okos-install --list`, then `sudo okos-install /dev/sdX`.
+
+### Remote login (SSH)
+
+Remote login is off by default. When you turn it on in Settings, okOS:
+- makes a new random password, like `neon-mango-4821`;
+- shows the laptop's address.
+
+From a Mac on the same Wi-Fi, run `ssh okos@<address>` in Terminal. That's also how Claude Code on the Mac can work on the laptop. Turn it off again in Settings when you're done.
+
+The theme is system-wide. If you change it in ArchiveTV (SELECT), home and the console change too.
+
+## Adding your own apps
+
+Apps are Onion-style folders, the same as on the Miyoo:
+
+```
+~/Apps/MyGame/
+  config.json   {"label": "My Game", "description": "...", "launch": "launch.sh"}
+  launch.sh     starts the program (it gets the screen, keys and sound to itself)
+```
+
+To make an app look native, build it on `libatv/`:
+
+- `ui.c` draws the screens (lists, tabs, menus, keyboard, mascot).
+- `plat_linux.c` gives the SDL 1.2 subset the Miyoo apps already use: KMS screen, evdev keys and touch, ALSA sound.
+- The same `ui.c` still builds for the Miyoo, where the scale defaults to 2× and nothing changes.
+
+The home screen passes `ATV_THEME` and `ATV_THEME_FILE` to every app.
+
+## Pixel art files
+
+The built-in sprites are plain text in `assets/sprites/*.spr`, one letter per pixel (see the comment at the top of each file), so you can also edit them in any text editor on the Mac. `build_iso.sh` installs them to `/usr/share/okos/sprites` and draws the boot menu from them. To make an edit from the laptop the new default, copy `~/.config/okos/sprites/<name>.spr` into `assets/sprites/`. `tools/export_sprites.c` regenerates them from the original drawings in `libatv/ui.c`.
+
+## Publishing apps to the Store
+
+The Store reads a plain-text catalog. The address of the catalog is in `/etc/okos/store.url` and defaults to `https://okcyborg.com/okos/catalog.txt`. Nothing is hosted there yet: until something is, the Store shows its built-in list (`store/catalog.txt`).
+
+To publish an app:
+
+```
+tools/pack_app.sh apps/radio Radio 0.3 out/store Apps "Internet radio"
+```
+
+1. The command above writes `out/store/Radio-0.3.tar.gz` and prints a catalog entry (with size and sha256).
+2. Upload the `.tar.gz` and `catalog.txt` to the same folder on your site.
+3. Paste the printed entry into `catalog.txt`.
+
+Bump the version, and the Store shows "update!" on every laptop.
+
+## What's where
+
+```
+libatv/        shared UI + Linux platform layer (ui.c is the single source of the palettes)
+apps/archivetv ArchiveTV: src/atv.c builds for both the Miyoo (src/build.sh) and okOS (src/build_linux.sh)
+apps/radio     Radio (the Miyoo Radio's player, rebuilt on libatv; FFmpeg handles https and HLS)
+apps/store     the Store; store/catalog.txt is its built-in catalog
+shell/         okos-home, the home screen
+os/            rootfs files (session, autologin, Wi-Fi, sudo, console theme), packages.txt, GRUB menu
+tools/         pack_app.sh (Store packages), themes.py (THEMES[] -> themes.json, console palettes, fonts), render_boot.c (boot screen), make_overlay.py
+build_iso.sh   builds everything into out/okos-<version>.iso (Ubuntu 24.04 host, run as root)
+```
+
+## Rebuilding
+
+On an Ubuntu 24.04 x86-64 machine or VM:
+
+```
+sudo ./build_iso.sh          # all of it, about 20 minutes
+sudo ./build_iso.sh apps     # only the programs and theme assets
+```
+
+## How it works
+
+- The base is Ubuntu 24.04 minimal, with no desktop, no X and no Wayland.
+- tty1 logs in automatically and runs `okos-session`, which keeps `okos-home` running.
+- Apps draw straight to the screen with KMS dumb buffers, page-flipped on vsync. No GPU driver is needed, which suits the GMA 4500.
+- The home screen gives the screen to an app and takes it back when the app exits, just like Onion.
+- ArchiveTV links a small static FFmpeg 6 (only the decoders archive.org needs). `ffcompat.c` maps its FFmpeg 2.4-era calls onto FFmpeg 6, so `atv.c` is the same file on both devices.
+- On 1280×768 the UI draws at 3× (a 426×256 virtual screen) with a 4× font. The Miyoo stays at 2× with a 3× font.
+
+## Known limits (v0.6)
+
+- **Live mode:** on the live USB, everything still lives in RAM until you install.
+- **GPU apps:** OpenGL apps (raylib games) need Mesa, which isn't included yet.
+- **Untested on the real P1630:** okOS has only been run in QEMU. If the touchscreen, Wi-Fi or sound don't work there, the log is `~/.config/okos/home.log`, and ArchiveTV's is `~/.local/share/ArchiveTV/log.txt`.
+
+Made by @0kCyb0rg - okcyborg.com. Font: m5x7 by Daniel Linssen. Videos: Internet Archive.

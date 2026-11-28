@@ -1,0 +1,149 @@
+#!/bin/bash
+# okos-install - puts okOS on a computer's own disk, from the live USB session. ERASES THAT DISK.
+#   okos-install --list          disks you could install on:  dev|bytes|model|transport
+#   okos-install /dev/sdX        install (as root); progress goes to $STATUS for the home screen:
+#                                "STEP n total text" / "PCT n" / "DONE" / "FAIL text"
+# Works on old BIOS machines (like the Fujitsu P1630: MBR + GRUB for i386-pc) and on UEFI ones (GPT + ESP).
+set -u
+STATUS=${STATUS:-/run/okos-install.status}
+MEDIUM=${MEDIUM:-/cdrom}
+SRC=/run/okos-install/src
+TGT=/run/okos-install/target
+
+live_disk() {   # the disk okOS booted from, so it's never offered
+    local src; src=$(findmnt -no SOURCE "$MEDIUM" 2>/dev/null | head -1)
+    [ -n "$src" ] && lsblk -no PKNAME "$src" 2>/dev/null | head -1
+}
+if [ "${1:-}" = "--list" ]; then
+    skip=$(live_disk)
+    lsblk -dnbo NAME,SIZE,TYPE,RO,TRAN,MODEL 2>/dev/null | while read -r name size type ro tran model; do
+        [ "$type" = disk ] || continue
+        [ "$ro" = 0 ] || continue
+        [ "$name" = "$skip" ] && continue
+        case "$name" in loop*|zram*|sr*|ram*) continue ;; esac
+        [ "$size" -ge 4000000000 ] || continue
+        echo "/dev/$name|$size|${model:-Disk}|${tran:-}"
+    done
+    exit 0
+fi
+
+DISK=${1:-}
+say() { echo "$*" >> "$STATUS"; echo "$*"; }
+fail() { say "FAIL $*"; cleanup; exit 1; }
+cleanup() {
+    for m in "$TGT/dev/pts" "$TGT/dev" "$TGT/proc" "$TGT/sys" "$TGT/run" "$TGT/boot/efi" "$TGT" "$SRC"; do
+        mountpoint -q "$m" 2>/dev/null && umount -l "$m"
+    done
+}
+: > "$STATUS"
+[ "$(id -u)" = 0 ] || fail "This needs to run as root."
+[ -b "$DISK" ] || fail "There's no disk called $DISK."
+[ "$(basename "$DISK")" = "$(live_disk)" ] && fail "That's the USB stick okOS is running from."
+SQ=$MEDIUM/casper/filesystem.squashfs
+[ -f "$SQ" ] || fail "Couldn't find okOS on the USB stick ($SQ)."
+TOTAL=7
+EFI=0; [ -d /sys/firmware/efi ] && EFI=1
+part() { case "$DISK" in *nvme*|*mmcblk*|*loop*) echo "${DISK}p$1" ;; *) echo "${DISK}$1" ;; esac; }
+
+say "STEP 1 $TOTAL Getting the disk ready"
+for p in $(lsblk -lnpo NAME "$DISK" | tail -n +2); do umount -l "$p" 2>/dev/null; swapoff "$p" 2>/dev/null; done
+wipefs -af "$DISK" >/dev/null 2>&1
+if [ $EFI = 1 ]; then
+    printf 'label: gpt\n,512M,U\n,,L\n' | sfdisk -q "$DISK" || fail "Couldn't make partitions."
+    ESP=$(part 1); ROOT=$(part 2)
+else
+    printf 'label: dos\n,,L,*\n' | sfdisk -q "$DISK" || fail "Couldn't make partitions."
+    ROOT=$(part 1)
+fi
+partprobe "$DISK" 2>/dev/null; udevadm settle; sleep 1
+
+say "STEP 2 $TOTAL Formatting"
+mkfs.ext4 -qF -L okos "$ROOT" || fail "Couldn't format $ROOT."
+[ $EFI = 1 ] && { mkfs.vfat -F 32 -n OKOSEFI "$ESP" >/dev/null || fail "Couldn't format $ESP."; }
+
+say "STEP 3 $TOTAL Copying okOS"
+mkdir -p "$SRC" "$TGT"
+mount -o loop,ro "$SQ" "$SRC" || fail "Couldn't open the okOS image."
+mount "$ROOT" "$TGT" || fail "Couldn't mount the new disk."
+need=$(cat "$MEDIUM/casper/filesystem.size" 2>/dev/null || echo 1500000000)
+cp -a "$SRC/." "$TGT/" &
+cpid=$!
+while kill -0 $cpid 2>/dev/null; do
+    used=$(df -B1 --output=used "$TGT" | tail -1)
+    say "PCT $(( used * 100 / need > 99 ? 99 : used * 100 / need ))"
+    sleep 2
+done
+wait $cpid || fail "Copying didn't finish (is the disk big enough?)."
+
+say "STEP 4 $TOTAL Bringing your things along"
+mkdir -p "$TGT/home/okos"
+if [ -d /home/okos ]; then
+    (cd /home/okos && tar --exclude=.cache -cf - .) | (cd "$TGT/home/okos" && tar -xf -) || true
+fi
+chroot "$TGT" chown -R okos:okos /home/okos 2>/dev/null || chown -R 1000:1000 "$TGT/home/okos"
+
+say "STEP 5 $TOTAL Setting things up"
+RUUID=$(blkid -s UUID -o value "$ROOT")
+{
+    echo "# okOS"
+    echo "UUID=$RUUID / ext4 defaults,noatime,errors=remount-ro 0 1"
+    [ $EFI = 1 ] && echo "UUID=$(blkid -s UUID -o value "$ESP") /boot/efi vfat umask=0077 0 1"
+    echo "/swapfile none swap sw 0 0"
+} > "$TGT/etc/fstab"
+# a little swap helps 2 GB machines (Claude Code likes room)
+fallocate -l 2G "$TGT/swapfile" 2>/dev/null || dd if=/dev/zero of="$TGT/swapfile" bs=1M count=2048 status=none
+chmod 600 "$TGT/swapfile"; mkswap -q "$TGT/swapfile" >/dev/null
+rm -f "$TGT/etc/machine-id" "$TGT/var/lib/dbus/machine-id"; : > "$TGT/etc/machine-id"
+rm -f "$TGT"/etc/ssh/ssh_host_*
+mkdir -p "$TGT/boot"
+KVER=$(ls "$TGT/lib/modules" | sort -V | tail -1)
+cp "$MEDIUM/casper/vmlinuz" "$TGT/boot/vmlinuz-$KVER"
+echo "okOS $(. "$TGT/etc/os-release" && echo "$VERSION_ID") installed $(date +%F)" > "$TGT/etc/okos-installed"
+for m in dev dev/pts proc sys run; do mount --bind "/$m" "$TGT/$m"; done
+say "STEP 6 $TOTAL Building the start-up files"
+chroot "$TGT" update-initramfs -c -k "$KVER" >/dev/null 2>&1 || fail "Couldn't build the start-up files (initramfs)."
+
+say "STEP 7 $TOTAL Installing the boot menu"
+if [ $EFI = 1 ]; then
+    mkdir -p "$TGT/boot/efi"; mount "$ESP" "$TGT/boot/efi" || fail "Couldn't mount $ESP."
+    grub-install --target=x86_64-efi --efi-directory="$TGT/boot/efi" --boot-directory="$TGT/boot" --removable --no-nvram >/dev/null 2>&1 || fail "Couldn't install the boot menu (UEFI)."
+else
+    grub-install --target=i386-pc --boot-directory="$TGT/boot" "$DISK" >/dev/null 2>&1 || fail "Couldn't install the boot menu."
+fi
+mkdir -p "$TGT/boot/grub/themes" "$TGT/boot/grub/fonts"
+cp -r "$MEDIUM/boot/grub/themes/okos" "$TGT/boot/grub/themes/" 2>/dev/null
+cp /usr/share/grub/unicode.pf2 "$TGT/boot/grub/fonts/" 2>/dev/null
+Q="quiet splash loglevel=3 console=tty9 vt.global_cursor_default=0 systemd.show_status=false rd.udev.log_level=3"
+cat > "$TGT/boot/grub/grub.cfg" <<EOF
+# okOS (written by okos-install)
+search --no-floppy --fs-uuid --set=root $RUUID
+set default=0
+set timeout=2
+set timeout_style=menu
+insmod all_video
+insmod gfxterm
+insmod png
+insmod ext2
+if loadfont /boot/grub/themes/okos/m5x7.pf2; then
+    loadfont /boot/grub/fonts/unicode.pf2
+    set gfxterm_font="Unifont Regular 16"
+    set gfxmode=1280x768,1280x800,1366x768,1024x768,auto
+    set gfxpayload=keep
+    terminal_output gfxterm
+    set theme=/boot/grub/themes/okos/theme.txt
+fi
+menuentry "Start okOS" {
+    linux /boot/vmlinuz-$KVER root=UUID=$RUUID ro $Q
+    initrd /boot/initrd.img-$KVER
+}
+menuentry "Start okOS (show boot messages)" {
+    linux /boot/vmlinuz-$KVER root=UUID=$RUUID ro okos.nosplash
+    initrd /boot/initrd.img-$KVER
+}
+menuentry "Restart" { reboot }
+menuentry "Power off" { halt }
+EOF
+sync
+cleanup
+sync
+say "DONE"

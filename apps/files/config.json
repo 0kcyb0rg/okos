@@ -1,0 +1,7 @@
+{
+  "label": "Files",
+  "icon": "",
+  "iconsel": "",
+  "description": "Your folders and USB sticks",
+  "launch": "launch.sh"
+}

@@ -1,0 +1,7 @@
+{
+  "label": "Terminal",
+  "icon": "",
+  "iconsel": "",
+  "description": "A shell, in the okOS look",
+  "launch": "launch.sh"
+}

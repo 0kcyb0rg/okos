@@ -1,0 +1,7 @@
+{
+  "label": "Pixel",
+  "icon": "icon.png",
+  "iconsel": "",
+  "description": "Edit okOS's pixel art",
+  "launch": "launch.sh"
+}

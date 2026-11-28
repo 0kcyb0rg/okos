@@ -1,0 +1,14 @@
+#!/bin/sh
+# okos-terminal [command...] - a full-screen terminal in the current okOS theme (cage + foot).
+# With no command it opens a shell; exiting the shell goes back to the home screen.
+D=/usr/share/okos
+t=$(cat "${ATV_THEME_FILE:-$HOME/.config/okos/theme}" 2>/dev/null || echo 1)
+name=$(sed -n "$((t + 1))p" $D/console/order.txt 2>/dev/null)
+CFG=$D/foot/${name:-night}.ini
+[ -f "$CFG" ] || CFG=$D/foot/night.ini
+export LANG=${LANG:-C.UTF-8}
+export WLR_RENDERER=${WLR_RENDERER:-pixman}       # no GPU needed
+export WLR_NO_HARDWARE_CURSORS=1
+export XCURSOR_SIZE=1
+if [ $# -eq 0 ]; then set -- bash --rcfile $D/term-bashrc -i; fi
+exec cage -s -- foot --config="$CFG" --title=okOS -- "$@"

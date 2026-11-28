@@ -1,0 +1,7 @@
+{
+  "label": "Claude",
+  "icon": "",
+  "iconsel": "",
+  "description": "Claude Code in the terminal",
+  "launch": "launch.sh"
+}

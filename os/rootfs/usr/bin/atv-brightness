@@ -1,0 +1,17 @@
+#!/bin/sh
+# atv-brightness get|up|down|off|restore|<percent> - the screen backlight, for okOS apps
+B=$(ls -d /sys/class/backlight/* 2>/dev/null | head -1)
+[ -n "$B" ] || exit 1
+max=$(cat "$B/max_brightness"); cur=$(cat "$B/brightness")
+save="${XDG_RUNTIME_DIR:-/tmp}/okos-brightness"
+set_raw() { v=$1; [ "$v" -lt 0 ] && v=0; [ "$v" -gt "$max" ] && v=$max; echo "$v" > "$B/brightness" 2>/dev/null || echo "$v" | sudo -n tee "$B/brightness" >/dev/null; }
+pct() { echo $(( cur * 100 / max )); }
+case "$1" in
+  get) pct ;;
+  up) step=$(( max / 10 )); [ $step -lt 1 ] && step=1; set_raw $(( cur + step )) ;;
+  down) step=$(( max / 10 )); [ $step -lt 1 ] && step=1; v=$(( cur - step )); [ $v -lt $step ] && v=$step; set_raw $v ;;
+  off) echo "$cur" > "$save"; set_raw 0 ;;
+  restore) [ -f "$save" ] && set_raw "$(cat "$save")" ;;
+  [0-9]*) set_raw $(( $1 * max / 100 )) ;;
+  *) echo "usage: atv-brightness get|up|down|off|restore|<percent>"; exit 2 ;;
+esac

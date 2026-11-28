@@ -1,0 +1,12 @@
+#!/bin/sh
+# okOS session: runs the home screen on tty1, and brings it back if it ever stops.
+export OKOS_DATA=/usr/share/okos
+mkdir -p "$HOME/.config/okos" "$HOME/Apps"
+amixer -q sset Master 75% unmute 2>/dev/null
+for c in PCM Speaker Headphone Front; do amixer -q sset "$c" 100% unmute 2>/dev/null; done
+setterm --cursor off --blank 0 2>/dev/null
+sudo -n systemctl stop okos-splash.service 2>/dev/null
+while :; do
+    okos-home 2>>"$HOME/.config/okos/home.log"
+    sleep 1
+done
