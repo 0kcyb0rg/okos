@@ -634,6 +634,11 @@ static void drive_eject(Drive *d) {
     if (run_sh(chk, 0, 0) == 0) { oops("The drive is still busy.", "Close what's using it, then try again."); return; }
     if (!strncmp(cwd, d->mnt, strlen(d->mnt))) snprintf(cwd, sizeof cwd, "%s", home_dir);
     d->mnt[0] = 0;
+    {   /* the header's drive icon goes away (in every okOS app) until it's plugged in again */
+        char p[96]; snprintf(p, sizeof p, "/tmp/okos-tasks-%d", (int)getuid()); mkdir(p, 0700);
+        snprintf(p, sizeof p, "/tmp/okos-tasks-%d/ejected", (int)getuid());
+        FILE *f = fopen(p, "a"); if (f) { fprintf(f, "%s\n", d->dev); fclose(f); }
+    }
     sfx(SFX_DONE); ask("Drives", "It's safe to unplug now.", d->label, MOOD_HAPPY, "A:OK");
 }
 

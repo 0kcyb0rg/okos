@@ -470,7 +470,8 @@ void ui_message(const char *title, const char *l1, const char *l2, int mood, con
 }
 /* a progress bar along the bottom of ui_message's window (0..1) */
 void ui_progress(float f) {
-    if (f < 0) f = 0; if (f > 1) f = 1;
+    if (f < 0) f = 0;
+    if (f > 1) f = 1;
     int x = 48, w = UW - 96, y = 50 + OY + 150 - 12;
     ui_rect(x - 1, y - 1, w + 2, 8, ui_color("dim"));
     ui_rect(x, y, w, 6, ui_color("panel"));

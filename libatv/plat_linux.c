@@ -729,19 +729,165 @@ static void tasks_scan(void) {
     closedir(dir);
     for (int i = 1; i < ntasks_c; i++) for (int j = i; j > 0 && tasks_c[j].pid < tasks_c[j - 1].pid; j--) { Task tmp = tasks_c[j]; tasks_c[j] = tasks_c[j - 1]; tasks_c[j - 1] = tmp; }   /* oldest first: Win+1 is the first */
 }
+/* ======================= SD cards and USB sticks, for the header ======================= */
+/* plugged-in removable drives, numbered after the running apps (Win+number opens them in okos-home).
+   Found with lsblk, but only when /sys/class/block changes (checked every 2 s). */
+static PlatDrive drv[4]; static int ndrv; static double drv_at = -10; static unsigned drv_sig;
+static double drv_new_until[4];
+/* ejected but still plugged in: hidden (in every app) until it's taken out. Kept in /tmp/okos-tasks-<uid>/ejected */
+static char drv_ejected[4][64]; static int ndrv_ejected;
+static void ejected_io(int save) {
+    char p[96]; snprintf(p, sizeof p, "/tmp/okos-tasks-%d", (int)getuid()); if (save) mkdir(p, 0700);
+    snprintf(p, sizeof p, "/tmp/okos-tasks-%d/ejected", (int)getuid());
+    FILE *f = fopen(p, save ? "w" : "r");
+    if (!save) { ndrv_ejected = 0; if (!f) return; while (ndrv_ejected < 4 && fgets(drv_ejected[ndrv_ejected], 64, f)) { drv_ejected[ndrv_ejected][strcspn(drv_ejected[ndrv_ejected], "\n")] = 0; if (drv_ejected[ndrv_ejected][0]) ndrv_ejected++; } fclose(f); return; }
+    if (f) { for (int i = 0; i < ndrv_ejected; i++) if (drv_ejected[i][0]) fprintf(f, "%s\n", drv_ejected[i]); fclose(f); }
+}
+static void drv_prune_ejected(const char *lsblk_out) {
+    ejected_io(0);
+    int o = 0, was = ndrv_ejected;
+    for (int i = 0; i < ndrv_ejected; i++) {
+        char pat[80]; snprintf(pat, sizeof pat, "NAME=\"%s\"", drv_ejected[i]);
+        if (drv_ejected[i][0] && strstr(lsblk_out, pat)) memmove(drv_ejected[o++], drv_ejected[i], 64);
+    }
+    ndrv_ejected = o;
+    if (o != was) ejected_io(1);
+}
+static unsigned block_sig(void) {
+    unsigned h = 5381;
+    { char p[96]; struct stat st; snprintf(p, sizeof p, "/tmp/okos-tasks-%d/ejected", (int)getuid()); if (stat(p, &st) == 0) h = h * 33 + (unsigned)st.st_mtime + (unsigned)st.st_size; }
+    DIR *d = opendir("/sys/class/block"); if (!d) return 0;
+    struct dirent *e;
+    while ((e = readdir(d))) {
+        for (const char *q = e->d_name; *q; q++) h = h * 33 + (unsigned char)*q;
+        char p[300], v[32] = ""; snprintf(p, sizeof p, "/sys/class/block/%s/size", e->d_name);   /* a card going into a reader changes the size */
+        FILE *f = fopen(p, "r"); if (f) { if (fgets(v, sizeof v, f)) {} fclose(f); }
+        for (const char *q = v; *q; q++) h = h * 33 + (unsigned char)*q;
+    }
+    closedir(d); return h;
+}
+static void lsblk_v(const char *line, const char *key, char *out, size_t cap) {
+    char pat[32]; snprintf(pat, sizeof pat, "%s=\"", key);
+    const char *p = strstr(line, pat); out[0] = 0; if (!p) return;
+    p += strlen(pat); size_t o = 0;
+    while (*p && *p != '"' && o + 1 < cap) {
+        if (p[0] == '\\' && p[1] == 'x' && isxdigit((unsigned char)p[2]) && isxdigit((unsigned char)p[3])) { char hx[3] = { p[2], p[3], 0 }; out[o++] = (char)strtol(hx, 0, 16); p += 4; }
+        else out[o++] = *p++;
+    }
+    out[o] = 0;
+}
+static void drives_refresh(int force) {
+    double t = mono();
+    if (!force && t - drv_at < 2) return;
+    drv_at = t;
+    unsigned sg = block_sig();
+    if (!force && sg == drv_sig) return;
+    int first = drv_sig == 0; drv_sig = sg;
+    PlatDrive old[4]; int nold = ndrv; memcpy(old, drv, sizeof old);
+    ndrv = 0;
+    FILE *f = popen("lsblk -Ppno NAME,PKNAME,TYPE,RM,HOTPLUG,TRAN,FSTYPE,LABEL,MOUNTPOINT,SIZE 2>/dev/null", "r");
+    if (!f) return;
+    static char out[16384]; size_t n = fread(out, 1, sizeof out - 1, f); out[n] = 0; pclose(f);
+    drv_prune_ejected(out);
+    char rem[16][64], kind[16][12], parent[64][64]; int nrem = 0, npar = 0;
+    char *line, *sp = 0; static char tmp[16384]; memcpy(tmp, out, n + 1);
+    for (line = strtok_r(tmp, "\n", &sp); line; line = strtok_r(0, "\n", &sp)) {
+        char name[64], pk[64], type[16], rm[4], hp[4], tr[16];
+        lsblk_v(line, "NAME", name, sizeof name); lsblk_v(line, "PKNAME", pk, sizeof pk); lsblk_v(line, "TYPE", type, sizeof type);
+        lsblk_v(line, "RM", rm, sizeof rm); lsblk_v(line, "HOTPLUG", hp, sizeof hp); lsblk_v(line, "TRAN", tr, sizeof tr);
+        int mmc = !strcmp(tr, "mmc") || !strncmp(name, "/dev/mmcblk", 11);
+        if (!strcmp(type, "disk") && (!strcmp(rm, "1") || !strcmp(hp, "1") || !strcmp(tr, "usb") || mmc) && nrem < 16) {
+            snprintf(rem[nrem], 64, "%s", name);
+            /* a card in a USB card reader reports as removable media on a USB disk; a stick as hotplug */
+            snprintf(kind[nrem], 12, "%s", mmc || (!strcmp(rm, "1") && strcmp(hp, "1")) ? "sd" : "usb"); nrem++;
+        }
+        if (!strcmp(type, "part") && pk[0] && npar < 64) snprintf(parent[npar++], 64, "%s", pk);
+    }
+    sp = 0;
+    for (line = strtok_r(out, "\n", &sp); line && ndrv < 4; line = strtok_r(0, "\n", &sp)) {
+        char name[64], pk[64], type[16], fs[24], lab[80], mp[300], sz[16];
+        lsblk_v(line, "NAME", name, sizeof name); lsblk_v(line, "PKNAME", pk, sizeof pk); lsblk_v(line, "TYPE", type, sizeof type);
+        lsblk_v(line, "FSTYPE", fs, sizeof fs); lsblk_v(line, "LABEL", lab, sizeof lab); lsblk_v(line, "MOUNTPOINT", mp, sizeof mp); lsblk_v(line, "SIZE", sz, sizeof sz);
+        if (!fs[0] || !strcmp(fs, "swap") || !strcmp(fs, "iso9660") || !strcmp(fs, "squashfs") || !strcmp(fs, "crypto_LUKS")) continue;
+        const char *disk = !strcmp(type, "part") ? pk : !strcmp(type, "disk") ? name : 0;
+        if (!disk) continue;
+        int r = -1; for (int i = 0; i < nrem; i++) if (!strcmp(rem[i], disk)) r = i;
+        if (r < 0) continue;
+        if (!strcmp(type, "disk")) { int has = 0; for (int i = 0; i < npar; i++) if (!strcmp(parent[i], name)) has = 1; if (has) continue; }
+        if (!strcmp(mp, "/") || !strncmp(mp, "/cdrom", 6) || !strncmp(mp, "/boot", 5) || !strncmp(mp, "/run/live", 9)) continue;
+        int ej = 0; for (int i = 0; i < ndrv_ejected; i++) if (!strcmp(drv_ejected[i], name)) ej = 1;
+        if (ej) { if (mp[0]) { for (int i = 0; i < ndrv_ejected; i++) if (!strcmp(drv_ejected[i], name)) drv_ejected[i][0] = 0; ejected_io(1); } else continue; }
+        PlatDrive *d = &drv[ndrv]; memset(d, 0, sizeof *d);
+        snprintf(d->dev, sizeof d->dev, "%s", name); snprintf(d->label, sizeof d->label, "%s", lab);
+        snprintf(d->mnt, sizeof d->mnt, "%s", mp); snprintf(d->fstype, sizeof d->fstype, "%s", fs); snprintf(d->size, sizeof d->size, "%s", sz);
+        d->sd = !strcmp(kind[r], "sd");
+        int seen = 0; for (int i = 0; i < nold; i++) if (!strcmp(old[i].dev, name)) seen = 1;
+        drv_new_until[ndrv] = (!seen && !first) ? t + 6 : (seen ? drv_new_until[ndrv] : 0);
+        ndrv++;
+    }
+}
+int plat_drives(PlatDrive *out, int max) { drives_refresh(1); int n = ndrv < max ? ndrv : max; memcpy(out, drv, sizeof(PlatDrive) * (size_t)n); return n; }
+int plat_drive_mount(PlatDrive *d) {
+    if (d->mnt[0]) return 0;
+    const char *user = getenv("USER"); if (!user || !*user) user = "okos";
+    char nm[80]; size_t o = 0;
+    const char *src = d->label[0] ? d->label : strrchr(d->dev, '/') ? strrchr(d->dev, '/') + 1 : d->dev;
+    for (const char *q = src; *q && o + 1 < sizeof nm; q++) nm[o++] = isalnum((unsigned char)*q) || *q == '-' || *q == '_' ? *q : '_';
+    nm[o] = 0;
+    char dir[300]; snprintf(dir, sizeof dir, "/media/%s/%s", user, nm);
+    char opts[100] = "";
+    if (!strcmp(d->fstype, "vfat") || !strcmp(d->fstype, "exfat") || !strcmp(d->fstype, "ntfs") || !strcmp(d->fstype, "ntfs3"))
+        snprintf(opts, sizeof opts, "-o uid=%d,gid=%d,umask=022%s", (int)getuid(), (int)getgid(), !strcmp(d->fstype, "vfat") ? ",utf8" : "");
+    char cmd[900];
+    snprintf(cmd, sizeof cmd, "sudo -n mkdir -p '%s' && sudo -n mount %s %s'%s' '%s' >/dev/null 2>&1", dir, opts, !strcmp(d->fstype, "ntfs") ? "-t ntfs3 " : "", d->dev, dir);
+    if (system(cmd) != 0) return -1;
+    snprintf(d->mnt, sizeof d->mnt, "%s", dir);
+    drv_at = -10; drv_sig = 0xFFFFFFFFu;
+    return 0;
+}
+int plat_drive_eject(PlatDrive *d) {
+    char cmd[900];
+    if (d->mnt[0]) {
+        snprintf(cmd, sizeof cmd, "sync; sudo -n umount '%s' >/dev/null 2>&1 && sudo -n rmdir '%s' 2>/dev/null; findmnt -rn '%s' >/dev/null 2>&1 && exit 1; exit 0", d->mnt, d->mnt, d->mnt);
+        if (system(cmd) != 0) return -1;
+    }
+    ejected_io(0);
+    if (ndrv_ejected < 4) snprintf(drv_ejected[ndrv_ejected++], 64, "%s", d->dev);
+    ejected_io(1);
+    drv_at = -10; drv_sig = 0xFFFFFFFFu;
+    return 0;
+}
 static int plat_task_icons(const char **icons, int max, int *cur) {
-    tasks_scan();
+    tasks_scan(); drives_refresh(0);
     int n = 0; *cur = -1;
     for (int i = 0; i < ntasks_c && n < max; i++) { if (tasks_c[i].pid == (int)getpid()) *cur = n; icons[n++] = tasks_c[i].icon; }
+    double t = mono();
+    for (int i = 0; i < ndrv && n < max; i++) {
+        int blink = t < drv_new_until[i] && ((long)(t * 3) & 1);   /* a new card blinks for a few seconds */
+        if (blink) *cur = n;
+        icons[n++] = drv[i].sd ? "drive-sd" : "drive-usb";
+    }
     return n;
 }
 int plat_take_switch(void) { int p = switch_pid; switch_pid = -1; return p; }
+static char switch_drive[64];
+const char *plat_take_switch_drive(void) { static char d[64]; snprintf(d, sizeof d, "%s", switch_drive); switch_drive[0] = 0; return d; }
 /* Win+number / Win+Tab: in an app, step aside and ask okos-home to bring that app forward;
    in okos-home itself, hand it the pid (K_SWITCH) */
 static void do_switch(int req) {
     tasks_at = -10; tasks_scan();
     int self = -1; for (int i = 0; i < ntasks_c; i++) if (tasks_c[i].pid == (int)getpid()) self = i;
     int target;   /* index into tasks_c, or -1 for the home screen */
+    if (req > ntasks_c && req <= ntasks_c + ndrv) {   /* a drive's number: okos-home shows what to do with it */
+        PlatDrive *d = &drv[req - ntasks_c - 1];
+        if (task_path[0]) {
+            if (!can_minimize()) return;
+            char dd[64], p[96]; task_dir(dd, sizeof dd); snprintf(p, sizeof p, "%s/switch", dd);
+            FILE *f = fopen(p, "w"); if (f) { fprintf(f, "drive %s\n", d->dev); fclose(f); }
+            minimize_req = 1;
+        } else if (getenv("OKOS_IS_HOME")) { snprintf(switch_drive, sizeof switch_drive, "%s", d->dev); switch_pid = -3; push_press(K_SWITCH); }
+        return;
+    }
     if (req > 0) { if (req > ntasks_c) return; target = req - 1; }
     else target = self + 1 < ntasks_c ? self + 1 : -1;   /* the next one; after the last comes home */
     if (target >= 0 && target == self) return;

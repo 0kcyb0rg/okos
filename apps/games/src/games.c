@@ -190,10 +190,18 @@ static void lsblk_val(const char *line, const char *key, char *out, size_t cap) 
     out[o] = 0;
 }
 /* finds plugged-in sticks and cards, and opens (mounts) any that aren't open yet */
-static char ejected[8][64]; static int nejected;   /* ejected here: don't open again until it's unplugged */
+static char ejected[8][64]; static int nejected;   /* ejected: don't open again until it's unplugged (shared with every okOS app) */
+static void ejected_io(int save) {
+    char p[96]; snprintf(p, sizeof p, "/tmp/okos-tasks-%d", (int)getuid()); if (save) mkdir(p, 0700);
+    snprintf(p, sizeof p, "/tmp/okos-tasks-%d/ejected", (int)getuid());
+    FILE *f = fopen(p, save ? "w" : "r");
+    if (!save) { nejected = 0; if (!f) return; while (nejected < 8 && fgets(ejected[nejected], 64, f)) { ejected[nejected][strcspn(ejected[nejected], "\n")] = 0; if (ejected[nejected][0]) nejected++; } fclose(f); return; }
+    if (f) { for (int i = 0; i < nejected; i++) fprintf(f, "%s\n", ejected[i]); fclose(f); }
+}
 static void drives_scan(void) {
     Drive old[8]; int nold = ndrives; memcpy(old, drives, sizeof old);
     char still[8][64]; int nstill = 0;
+    ejected_io(0);
     ndrives = 0;
     char out[16384] = "";
     run_out("lsblk -Ppno NAME,PKNAME,TYPE,RM,HOTPLUG,TRAN,FSTYPE,LABEL,MOUNTPOINT 2>/dev/null", out, sizeof out);
@@ -204,7 +212,7 @@ static void drives_scan(void) {
           lsblk_val(line, "NAME", name, sizeof name); lsblk_val(line, "PKNAME", pk, sizeof pk); lsblk_val(line, "TYPE", type, sizeof type);
           lsblk_val(line, "RM", rm, sizeof rm); lsblk_val(line, "HOTPLUG", hp, sizeof hp); lsblk_val(line, "TRAN", tr, sizeof tr);
           if (!strcmp(type, "disk") && (!strcmp(rm, "1") || !strcmp(hp, "1") || !strcmp(tr, "usb") || !strcmp(tr, "mmc") || !strncmp(name, "/dev/mmcblk", 11)) && nusb < 16) {
-              snprintf(usb[nusb], 64, "%s", name); snprintf(tran[nusb], 12, "%s", !strcmp(tr, "mmc") || !strncmp(name, "/dev/mmcblk", 11) ? "SD card" : "USB stick"); nusb++;
+              snprintf(usb[nusb], 64, "%s", name); snprintf(tran[nusb], 12, "%s", !strcmp(tr, "mmc") || !strncmp(name, "/dev/mmcblk", 11) || (!strcmp(rm, "1") && strcmp(hp, "1")) ? "SD card" : "USB stick"); nusb++;
           }
           if (!strcmp(type, "part") && pk[0] && npar < 64) snprintf(parent[npar++], 64, "%s", pk);
       } }
@@ -239,7 +247,8 @@ static void drives_scan(void) {
             char qd[400], qv[120], cmd[1000];
             shq(qd, sizeof qd, dir); shq(qv, sizeof qv, name);
             snprintf(cmd, sizeof cmd, "sudo -n mkdir -p %s && sudo -n mount %s %s%s %s 2>&1", qd, opts, !strcmp(fs, "ntfs") ? "-t ntfs3 " : "", qv, qd);
-            if (run_out(cmd, 0, 0) != 0) continue;
+            char mo[400] = "";
+            if (run_out(cmd, mo, sizeof mo) != 0) { mo[strcspn(mo, "\n")] = 0; fprintf(stderr, "games: couldn't open %s (%s): %s\n", name, fs, mo); continue; }
             snprintf(d->mnt, sizeof d->mnt, "%s", dir); d->ours = 1;
         }
         ndrives++;
@@ -257,13 +266,21 @@ static void drives_scan(void) {
             }
         }
     }
+    {   /* what we saw, for Games.log */
+        static char lastlog[2048];
+        char lg[2048] = ""; size_t o = 0;
+        for (int i = 0; i < ndrives && o < sizeof lg - 200; i++) o += (size_t)snprintf(lg + o, sizeof lg - o, " [%s %s %s at %s]", drives[i].kind, drives[i].dev, drives[i].label, drives[i].mnt);
+        if (strcmp(lg, lastlog)) { fprintf(stderr, "games: drives:%s\n", lg[0] ? lg : " none"); snprintf(lastlog, sizeof lastlog, "%s", lg); }
+    }
     /* forget ejected drives once they're unplugged */
     int ne = 0;
     for (int i = 0; i < nejected; i++) { int keep = 0; for (int j = 0; j < nstill && j < 8; j++) if (!strcmp(still[j], ejected[i])) keep = 1; if (keep) memcpy(ejected[ne++], ejected[i], 64); }
-    nejected = ne;
+    if (ne != nejected) { nejected = ne; ejected_io(1); }
 }
 static int drive_eject(Drive *d) {
+    ejected_io(0);
     if (nejected < 8) snprintf(ejected[nejected++], 64, "%s", d->dev);
+    ejected_io(1);
     if (!strcmp(d->dev, "test")) return 0;
     char qd[500], cmd[1200];
     shq(qd, sizeof qd, d->mnt);
@@ -1184,6 +1201,7 @@ static void offer_copy(int drive) {
 }
 
 /* ======================= the list ======================= */
+static const char *force_dev;
 static void browse(void) {
     const char *tabs[NSYS + 2]; int tabsys[NSYS + 2], ntabs = 0, tab = 0;
     int sel = 0, top = 0; double sel_t = now_s();
@@ -1200,6 +1218,11 @@ static void browse(void) {
             if (ns != sig) { sig = ns; rescan_at = t + 1.2; }
         }
         if (rescan_at && t >= rescan_at) { rescan_at = 0; rescan = 1; }
+        {   /* okos-home's card menu: "Copy games to this computer" */
+            static char want[64]; char rp[96]; snprintf(rp, sizeof rp, "/tmp/okos-tasks-%d/games-copy", (int)getuid());
+            FILE *f = fopen(rp, "r");
+            if (f) { if (!fgets(want, sizeof want, f)) want[0] = 0; fclose(f); unlink(rp); want[strcspn(want, "\n")] = 0; force_dev = want; rescan = 1; }
+        }
         if (rescan) {
             char keep[1100] = "";
             if (nview > 0 && sel < nview && view[sel] >= 0) snprintf(keep, sizeof keep, "%s", games[view[sel]].path); else snprintf(keep, sizeof keep, "%s", last);
@@ -1214,6 +1237,15 @@ static void browse(void) {
             tab = 0; for (int i = 0; i < ntabs; i++) if (tabsys[i] == cur_sys) tab = i;
             rescan = 0; nview = -1;
             snprintf(last, sizeof last, "%s", keep);
+            if (force_dev && *force_dev) {   /* asked for this drive in particular */
+                int d = -1; for (int j = 0; j < ndrives; j++) if (!strcmp(drives[j].dev, force_dev)) d = j;
+                force_dev = 0;
+                if (d >= 0 && drives[d].uncopied > 0) { offer_copy(d); rescan = 1; continue; }
+                char l1s[120]; snprintf(l1s, sizeof l1s, d >= 0 ? "No new games on %s." : "Couldn't open %s.", d >= 0 ? drives[d].label : "that drive");
+                sfx(SFX_ERROR);
+                ask("Games", l1s, d >= 0 ? "Looking for .cue .chd .pbp .m3u files" : "", MOOD_SAD, "A:OK");
+                for (int j = 0; j < ndrives; j++) drives[j].asked = 1;
+            }
             /* a newly found card with games: offer to copy them, once */
             for (int d = 0; d < ndrives && !g_quit; d++)
                 if (drives[d].uncopied > 0 && !drives[d].asked) {

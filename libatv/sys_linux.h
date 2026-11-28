@@ -85,6 +85,12 @@ void plat_pip(int on);               /* 1 = when this app steps into the backgro
 int plat_background(void);
 int plat_take_switch(void);          /* okos-home: the pid that K_SWITCH asked for (-1 = none) */           /* 1 = running in the background (nobody sees the frames) */
 int plat_display_gone(void);      /* the screen we opened disappeared (driver hand-over at boot) */
+/* SD cards and USB sticks (also shown, numbered, in every header; Win+number opens them in okos-home) */
+typedef struct { char dev[64], label[80], mnt[300], fstype[24], size[16]; int sd; } PlatDrive;
+int plat_drives(PlatDrive *out, int max);
+int plat_drive_mount(PlatDrive *d);      /* opens it under /media/$USER (0 = ok) */
+int plat_drive_eject(PlatDrive *d);      /* closes it so it can be taken out (0 = ok) */
+const char *plat_take_switch_drive(void);   /* okos-home: after K_SWITCH with plat_take_switch() == -3, which drive */
 void plat_go_home(void);            /* step into the background, as the Windows key does (if home launched us) */
 int plat_pads(void);                 /* gamepads plugged in */
 void plat_text_mode(int on);      /* 1 = a real keyboard types letters (K_TEXT | char) instead of pressing buttons;

@@ -5,7 +5,7 @@
 # Runs on Ubuntu 24.04 (x86-64) as root. Needs internet access to archive.ubuntu.com.
 # Work files go to $WORK (default /var/tmp/okos-build).
 set -euo pipefail
-VERSION=0.12.1
+VERSION=0.12.2
 HERE=$(cd "$(dirname "$0")" && pwd)
 WORK=${WORK:-/var/tmp/okos-build}
 OUT=${OUT:-$HERE/out}
@@ -245,6 +245,7 @@ chmod -R a+rX /opt/okos /usr/share/okos 2>/dev/null
 systemctl daemon-reload
 systemctl enable getty@tty1.service getty@tty2.service NetworkManager.service systemd-timesyncd.service >/dev/null 2>&1
 fc-cache -f >/dev/null 2>&1
+echo 2000 > /sys/module/block/parameters/events_dfl_poll_msecs 2>/dev/null
 POST
     F=okos-update-$VERSION.tar.gz
     tar -czf "$OUT/$F" -C "$B" --owner=0 --group=0 root packages.txt version.txt post.sh

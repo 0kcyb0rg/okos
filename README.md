@@ -31,6 +31,7 @@ Every app gets the Miyoo's buttons from the keyboard, and on the laptop the hint
 | Home screen (app keeps running) | Windows key, Ctrl+Esc |
 | Switch to running app 1, 2, 3… | Windows key + 1, 2, 3… |
 | Next running app | Windows key + Tab, Alt+Tab |
+| An SD card or USB stick's menu | Windows key + its number |
 
 **Gamepads** work everywhere too: plug one in and the d-pad (or left stick) moves, and the buttons go by position (bottom = A, right = B, left = X, top = Y), plus shoulders, Start and Select. The pad's home/guide button is the Windows key. As soon as you press something on the pad, the hint bar switches to button names; typing switches it back. Old SNES/PlayStation-style USB pads that number their buttons get the usual layout.
 
@@ -86,6 +87,10 @@ Every app gets the Miyoo's buttons from the keyboard, and on the laptop the hint
   - **Closing the lid:** Sleeps (the default) or Keeps running, for music with the lid shut.
 
 Each app row has a small icon. Icons are sprites named `app-<folder>` (for example `app-radio`), so you can redraw them in Pixel. An app can pick a different one with `"sprite": "name"` in its config.json; apps without one get `app-default`.
+
+### SD cards and USB sticks
+
+When a card or stick is plugged in, a little card (or stick) icon shows at the top right of every okOS screen, numbered after the running apps, and blinks for a few seconds when it first appears. Windows key + its number opens its menu from anywhere: **Copy games to this computer** (opens Games, which finds the games and copies them), **Open in Files**, or **Eject**. Once ejected, the icon goes away until it's plugged in again. okOS checks card readers for a card every 2 seconds (`/etc/tmpfiles.d/okos-media-poll.conf`), so readers that can't announce a card themselves still work.
 
 ### Apps that keep running
 

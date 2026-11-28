@@ -10,7 +10,7 @@
 #include "ui.h"
 
 #define OS_NAME "okOS"
-#define OS_VERSION "0.12.1"
+#define OS_VERSION "0.12.2"
 /* the installed okOS version: /etc/os-release follows okos-update; OS_VERSION is the fallback */
 static const char *os_version(void) {
     static char v[32];
@@ -391,11 +391,14 @@ static int run_app_task(const char *dir, const char *cmd, const char *logname, c
 }
 static int run_app(const char *dir, const char *cmd, const char *logname) { return run_app_task(dir, cmd, logname, 0); }
 /* an app that stepped aside with Win+number / Win+Tab left the app it wants next in the switch file */
+static char want_drive[64];   /* "drive /dev/sdb1" in the switch file: show that drive's menu once home */
 static int switch_wanted(void) {
     char p[96]; snprintf(p, sizeof p, "/tmp/okos-tasks-%d/switch", (int)getuid());
     FILE *f = fopen(p, "r"); if (!f) return -1;
-    int pid = -1; if (fscanf(f, "%d", &pid) != 1) pid = -1; fclose(f); unlink(p);
-    return pid;
+    char line[128] = ""; if (!fgets(line, sizeof line, f)) line[0] = 0; fclose(f); unlink(p);
+    if (!strncmp(line, "drive ", 6)) { snprintf(want_drive, sizeof want_drive, "%s", line + 6); want_drive[strcspn(want_drive, "\n")] = 0; return -1; }
+    int pid = atoi(line);
+    return line[0] ? pid : -1;
 }
 static void task_resume(int i);
 static void follow_switch(void) {
@@ -427,6 +430,44 @@ static void task_stop(int i) {
     kill(pid, SIGKILL); waitpid(pid, 0, 0); task_forget(i);
 }
 
+static void launch(App *a);
+static void launch_card(const char *label, const char *icon, const char *desc);
+static void apps_scan(void);
+static int app_find(const char *folder) {   /* an app by its folder name, e.g. "Games" */
+    if (!napps) apps_scan();
+    for (int i = 0; i < napps; i++) { const char *b = strrchr(apps[i].dir, '/'); if (b && !strcasecmp(b + 1, folder)) return i; }
+    return -1;
+}
+/* Win+number on a card or stick in the header: what to do with it */
+static void drive_sheet(const char *dev) {
+    PlatDrive ds[4]; int n = plat_drives(ds, 4), i = -1;
+    for (int j = 0; j < n; j++) if (!strcmp(ds[j].dev, dev)) i = j;
+    if (i < 0) { sfx(SFX_ERROR); ask("Drives", "That drive isn't there any more.", "", MOOD_SAD, "A:OK"); return; }
+    PlatDrive d = ds[i];
+    char title[100]; snprintf(title, sizeof title, "%s%s%s", d.label[0] ? d.label : d.sd ? "SD card" : "USB stick", d.size[0] ? "  " : "", d.size);
+    const char *items[4] = { "Copy games to this computer", "Open in Files", "Eject", "Back" };
+    int r = menu_pick(title, items, 4);
+    if (r == 0) {   /* Games does the looking and copying */
+        char p[96]; snprintf(p, sizeof p, "/tmp/okos-tasks-%d", (int)getuid()); mkdir(p, 0700);
+        snprintf(p, sizeof p, "/tmp/okos-tasks-%d/games-copy", (int)getuid());
+        FILE *f = fopen(p, "w"); if (f) { fprintf(f, "%s\n", d.dev); fclose(f); }
+        int ai = app_find("Games");
+        if (ai >= 0) launch(&apps[ai]); else { sfx(SFX_ERROR); ask("Drives", "The Games app isn't installed.", "", MOOD_SAD, "A:OK"); }
+    } else if (r == 1) {
+        if (plat_drive_mount(&d) != 0) { sfx(SFX_ERROR); ask("Drives", "Couldn't open that drive.", d.label, MOOD_SAD, "A:OK"); return; }
+        int ai = app_find("Files");
+        if (ai < 0) return;
+        App *a = &apps[ai];
+        int ti = task_find(a->label); if (ti >= 0) task_stop(ti);   /* a fresh Files, opened right there */
+        launch_card(a->label, ui_sprite_find(a->icon) ? a->icon : "app-default", a->desc);
+        char cmd[900]; snprintf(cmd, sizeof cmd, "exec ./%s '%s'", a->launch, d.mnt);
+        run_app_task(a->dir, cmd, a->label, ui_sprite_find(a->icon) ? a->icon : "app-default");
+    } else if (r == 2) {
+        ui_message("Drives", "Finishing up...", d.label, MOOD_STATIC, "", now_s()); present();
+        if (plat_drive_eject(&d) == 0) { sfx(SFX_DONE); ask("Drives", "It's safe to take it out now.", d.label, MOOD_HAPPY, "A:OK"); }
+        else { sfx(SFX_ERROR); ask("Drives", "It's still busy.", "Close what's using it, then try again.", MOOD_SAD, "A:OK"); }
+    }
+}
 static void launch_card(const char *label, const char *icon, const char *desc) {
     USprite *ic = icon ? ui_sprite_find(icon) : 0;
     if (!ic) ic = ui_sprite_find("app-default");
@@ -1139,6 +1180,7 @@ static void home(void) {
         if (t < status_until && status) ui_toast(status);
         present();
 
+        if (want_drive[0]) { char dv[64]; snprintf(dv, sizeof dv, "%s", want_drive); want_drive[0] = 0; drive_sheet(dv); continue; }
         SDL_Event e; int touched = 0;
         while (SDL_PollEvent(&e)) {
             if (e.type == SDL_QUIT) { g_quit = 1; break; }
@@ -1147,6 +1189,7 @@ static void home(void) {
             int k = e.key.keysym.sym, s = sel[tb];
             if (k == K_SWITCH) {
                 int pid = plat_take_switch();
+                if (pid == -3) { char dv[64]; snprintf(dv, sizeof dv, "%s", plat_take_switch_drive()); drive_sheet(dv); continue; }
                 for (int j = 0; j < ntasks; j++) if (tasks[j].pid == pid) { task_resume(j); break; }
                 continue;
             }
