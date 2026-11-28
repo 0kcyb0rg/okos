@@ -10,7 +10,7 @@
 #include "ui.h"
 
 #define OS_NAME "okOS"
-#define OS_VERSION "0.12.3"
+#define OS_VERSION "0.12.4"
 /* the installed okOS version: /etc/os-release follows okos-update; OS_VERSION is the fallback */
 static const char *os_version(void) {
     static char v[32];
@@ -1038,6 +1038,9 @@ static void system_updates(void) {
             if (z > 0) snprintf(l2, sizeof l2, "Install it now? (%.0f MB, keeps your files)", z / 1e6); else snprintf(l2, sizeof l2, "Install it now? (keeps your files)");
             if (ask("System updates", l1, l2, MOOD_WOW, "A:Install  B:Later")) { if (okos_install(0)) restart_home(); return; }
             if (is_live()) return;
+        } else if (strncmp(out, "UPTODATE", 8)) {   /* OFFLINE, or no okos-update: say so instead of a quiet "up to date" */
+            sfx(SFX_ERROR);
+            ask("System updates", "Couldn't reach okOS updates on GitHub.", "Check Wi-Fi and the clock, then try again.", MOOD_SAD, "A:OK");
         }
     }
     if (is_live()) {   /* running from the USB stick: Ubuntu's updates would only fill the RAM */

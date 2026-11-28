@@ -10,6 +10,7 @@ OUT=${1:-$HERE/out}
 F=$(sed -n 's/^file //p' "$OUT/latest.txt"); V=$(sed -n 's/^version //p' "$OUT/latest.txt")
 T=$(mktemp -d)
 cp "$OUT/latest.txt" "$OUT/$F" "$OUT/$F.sha256" "$T/"
+cp "$HERE/tools/u.sh" "$T/u"   # curl -L raw.githubusercontent.com/0kcyb0rg/okos/updates/u | sudo sh
 printf '# okOS updates\n\nokOS %s. Installed systems read latest.txt from here; see the main branch README.\n' "$V" > "$T/README.md"
 cd "$T"
 git init -q -b updates
