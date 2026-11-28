@@ -12,14 +12,43 @@ dim() { printf '\033[2m%s\033[0m\n' "$*"; }
 title() { printf '\033[1;31m  Claude\033[0m on okOS\n\n'; }
 pause() { echo; read -rp "Press Enter to go back."; }
 
-remote_run() {   # Claude Code on the other computer, shown here
+LINK_PORT=22630   # this laptop's own SSH for Claude, reachable only through the connection to the Mac
+LINK_DONE="$HOME/.config/okos/claude-link"
+
+# once per Mac: let the Mac sign in to this laptop (through the tunnel only), and tell Claude about it
+link_setup() {
+    local target=$1 key
+    echo "Letting Claude on the Mac reach this laptop's files..."
+    key=$(ssh -o ConnectTimeout=10 "$target" 'mkdir -p ~/.ssh && chmod 700 ~/.ssh; [ -f ~/.ssh/id_ed25519 ] || ssh-keygen -q -t ed25519 -N "" -f ~/.ssh/id_ed25519; cat ~/.ssh/id_ed25519.pub') || return 1
+    [ -n "$key" ] || return 1
+    mkdir -p "$HOME/.ssh"; chmod 700 "$HOME/.ssh"
+    touch "$HOME/.ssh/authorized_keys"; chmod 600 "$HOME/.ssh/authorized_keys"
+    grep -qF "$key" "$HOME/.ssh/authorized_keys" || echo "$key" >> "$HOME/.ssh/authorized_keys"
+    local block
+    block=$(printf '\n# okOS laptop, reachable while its Claude app is open\nHost okos-laptop\n    HostName 127.0.0.1\n    Port %s\n    User %s\n    StrictHostKeyChecking no\n    UserKnownHostsFile /dev/null\n    LogLevel ERROR\n' "$LINK_PORT" "$USER")
+    sed "s/@USER@/$USER/g" /usr/share/okos/claude-mac.md | ssh -o ConnectTimeout=10 "$target" \
+        "mkdir -p ~/okos-laptop && cat > ~/okos-laptop/CLAUDE.md && { grep -q '^Host okos-laptop' ~/.ssh/config 2>/dev/null || printf '%s\n' '$block' >> ~/.ssh/config; }" || return 1
+    echo "$target" > "$LINK_DONE"
+}
+
+remote_run() {   # Claude Code on the other computer, shown here, able to reach back to this laptop
     local target; target=$(cat "$REMOTE_CFG")
-    dim "Claude Code is running on $target (Ctrl+C or /exit to leave)."
+    [ "$(cat "$LINK_DONE" 2>/dev/null)" = "$target" ] || link_setup "$target" || echo "(Couldn't set up the way back to this laptop; Claude will only see the Mac.)"
+    # this laptop's SSH on its own port, listening only to itself: the Mac reaches it through our connection
+    local pidf=/run/okos-claude-sshd.pid started=0
+    if ! [ -s "$pidf" ] || ! sudo -n kill -0 "$(cat "$pidf" 2>/dev/null)" 2>/dev/null; then
+        sudo -n ssh-keygen -A >/dev/null 2>&1; sudo -n mkdir -p /run/sshd
+        sudo -n /usr/sbin/sshd -o ListenAddress=127.0.0.1 -o Port=$LINK_PORT -o PasswordAuthentication=no \
+            -o KbdInteractiveAuthentication=no -o PermitRootLogin=no -o "AllowUsers $USER" -o PidFile=$pidf && started=1
+    fi
+    dim "Claude Code is running on $target, and can reach this laptop as okos-laptop."
+    dim "(Ctrl+C or /exit to leave)"
     echo
     # a login shell over there, so its PATH has claude (~/.local/bin or Homebrew)
-    ssh -t -o ConnectTimeout=10 -o ServerAliveInterval=30 "$target" \
-        'cd ~ 2>/dev/null; exec "${SHELL:-/bin/zsh}" -lic "claude"'
+    ssh -t -o ConnectTimeout=10 -o ServerAliveInterval=30 -o ExitOnForwardFailure=no -R $LINK_PORT:127.0.0.1:$LINK_PORT "$target" \
+        'cd ~/okos-laptop 2>/dev/null || cd ~; exec "${SHELL:-/bin/zsh}" -lic "claude"'
     code=$?
+    [ $started = 1 ] && sudo -n kill "$(cat $pidf)" 2>/dev/null
     if [ $code -ne 0 ] && [ $code -ne 130 ]; then
         echo
         echo "That didn't work (code $code). Is the other computer awake, on the same Wi-Fi, with Remote Login on?"
@@ -46,7 +75,7 @@ remote_setup() {
     [ -f "$HOME/.ssh/id_ed25519" ] || { mkdir -p "$HOME/.ssh"; chmod 700 "$HOME/.ssh"; ssh-keygen -q -t ed25519 -N "" -C "okos@$(hostname)" -f "$HOME/.ssh/id_ed25519"; }
     echo
     echo "Now the Mac asks for your Mac password, once, so okOS can sign in by itself from then on."
-    if ! ssh-copy-id -o ConnectTimeout=10 -i "$HOME/.ssh/id_ed25519.pub" "$user@$host"; then
+    if ! ssh-copy-id -o ConnectTimeout=10 -o StrictHostKeyChecking=accept-new -i "$HOME/.ssh/id_ed25519.pub" "$user@$host"; then
         echo
         echo "Couldn't reach $user@$host. Check that Remote Login is on and both are on the same Wi-Fi."
         echo "(You can also type the Mac's IP address, from System Settings > Wi-Fi > Details.)"
@@ -54,7 +83,9 @@ remote_setup() {
     fi
     echo "$user@$host" > "$REMOTE_CFG"
     echo
-    echo "All set. From now on Claude opens straight onto the Mac."
+    link_setup "$user@$host" || echo "(Couldn't set up the way back to this laptop yet; it'll try again next time.)"
+    echo
+    echo "All set. From now on Claude opens straight onto the Mac, and can work on this laptop too."
     sleep 2
 }
 
