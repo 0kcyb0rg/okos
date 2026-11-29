@@ -5,7 +5,7 @@
 # Runs on Ubuntu 24.04 (x86-64) as root. Needs internet access to archive.ubuntu.com.
 # Work files go to $WORK (default /var/tmp/okos-build).
 set -euo pipefail
-VERSION=0.12.5
+VERSION=0.13.0
 HERE=$(cd "$(dirname "$0")" && pwd)
 WORK=${WORK:-/var/tmp/okos-build}
 OUT=${OUT:-$HERE/out}
@@ -20,7 +20,7 @@ say() { printf '\n\033[1;35m== %s\033[0m\n' "$*"; }
 host_deps() {
     say "build tools"
     apt-get install -y --no-install-recommends debootstrap squashfs-tools xorriso grub-pc-bin grub-efi-amd64-bin grub-common \
-        mtools gcc make nasm pkg-config libdrm-dev libasound2-dev zlib1g-dev libgnutls28-dev libvterm-dev git python3-fonttools dpkg-dev imagemagick python3 >/dev/null
+        mtools gcc make nasm pkg-config libdrm-dev libasound2-dev zlib1g-dev libgnutls28-dev libvterm-dev git libwebkit2gtk-4.1-dev libgtk-3-dev python3-fonttools dpkg-dev imagemagick python3 >/dev/null
 }
 
 ffmpeg_min() {
@@ -52,6 +52,7 @@ apps() {
     "$HERE/apps/notes/src/build_linux.sh" "$FF"
     "$HERE/apps/terminal/src/build_linux.sh" "$FF"
     "$HERE/apps/games/src/build_linux.sh" "$FF"
+    "$HERE/apps/browser/src/build_linux.sh"
     "$HERE/tools/build_cores.sh" "$WORK"
     say "theme assets (from THEMES[] in libatv/ui.c)"
     A=$WORK/assets; mkdir -p "$A/grub"
@@ -130,6 +131,7 @@ configure() {
     # programs + data
     install -m 755 "$HERE/shell/build/okos-home" "$ROOT/usr/bin/okos-home"
     install -m 755 "$HERE/apps/terminal/build/okos-term" "$ROOT/usr/bin/okos-term"
+    install -m 755 "$HERE/apps/browser/build/okos-browser" "$ROOT/usr/bin/okos-browser"
     D=$ROOT/opt/okos/apps/ArchiveTV; rm -rf "$D"; mkdir -p "$D/overlays" "$D/music"
     S=$HERE/apps/archivetv
     install -m 755 "$S/build/archivetv" "$S/launch.sh" "$D/"
@@ -239,7 +241,7 @@ bundle() {
     say "update bundle"
     B=$WORK/bundle; rm -rf "$B"; mkdir -p "$B/root"
     ( cd "$ROOT"
-      { echo opt/okos; echo usr/share/okos; echo usr/share/fonts/okos; echo usr/bin/okos-home; echo usr/bin/okos-term; echo etc/os-release; echo usr/lib/os-release
+      { echo opt/okos; echo usr/share/okos; echo usr/share/fonts/okos; echo usr/bin/okos-home; echo usr/bin/okos-term; echo usr/bin/okos-browser; echo etc/os-release; echo usr/lib/os-release
         ( cd "$HERE/os/rootfs" && find . \( -type f -o -type l \) ! -path './etc/skel-okos/*' ! -path './etc/casper.conf' | sed 's|^\./||' ); } \
       | while read -r f; do [ -e "$f" ] || [ -L "$f" ] && echo "$f"; done | tar -cf - -T - ) | tar -xf - -C "$B/root"
     grep -v '^#' "$HERE/os/packages.txt" | tr ' ' '\n' | grep -v '^$' > "$B/packages.txt"

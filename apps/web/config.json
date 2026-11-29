@@ -2,6 +2,6 @@
   "label": "Web",
   "icon": "",
   "iconsel": "",
-  "description": "Websites, drawn in the terminal (Carbonyl)",
+  "description": "A small web browser (two tabs, pictures on or off)",
   "launch": "launch.sh"
 }
