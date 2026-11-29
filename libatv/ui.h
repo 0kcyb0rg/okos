@@ -32,6 +32,8 @@ void ui_badge(const char *msg, double t);
 /* tab labels: "\1" = a gear, "\2" = a star */
 void ui_header_tabs(const char *const *tabs, int n, int sel, const char *right, double t);
 void ui_menu(const char *title, const char *const *items, int n, int sel, double t);
+int ui_app_menu(const char *app, void (*present)(void));   /* MENU at an app's top level: 0 back, 1 home screen, 2 quit (in plat_linux.c) */
+uint32_t *ui_target(int *w, int *h);
 int ui_theme_count(void);
 const char *ui_theme_name(int i);
 void ui_set_theme(int i);

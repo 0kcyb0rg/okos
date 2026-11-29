@@ -79,7 +79,8 @@ static void css_apply(void) {
         "entry selection { background: %s; color: %s; }"
         "progressbar trough { min-height: 3px; background: %s; border: none; border-radius: 0; }"
         "progressbar progress { min-height: 3px; background: %s; border: none; border-radius: 0; }"
-        "label { color: %s; } label.dim { color: %s; }",
+        "label { color: %s; } label.dim { color: %s; }"
+        "menu, .menu { background: %s; border: 3px solid %s; padding: 6px; } menuitem { padding: 8px 18px; } menuitem:hover { background: %s; } menuitem:hover label { color: %s; }",
         C("bg1", "#16162c"),
         C("win", "#282a4e"), C("outline", "#0a0a18"),
         C("win", "#282a4e"), C("outline", "#0a0a18"), C("dim", "#8282aa"),
@@ -92,7 +93,8 @@ static void css_apply(void) {
         C("accent", "#ff6ea0"),
         C("hilite", "#785adc"), C("hitext", "#ffffff"),
         C("panel", "#1e203e"), C("accent", "#ff6ea0"),
-        C("text", "#e8e8fa"), C("dim", "#8282aa"));
+        C("text", "#e8e8fa"), C("dim", "#8282aa"),
+        C("win", "#282a4e"), C("outline", "#0a0a18"), C("hilite", "#785adc"), C("hitext", "#ffffff"));
     GtkCssProvider *pr = gtk_css_provider_new();
     gtk_css_provider_load_from_data(pr, css, -1, 0);
     gtk_style_context_add_provider_for_screen(gdk_screen_get_default(), GTK_STYLE_PROVIDER(pr), GTK_STYLE_PROVIDER_PRIORITY_USER);
@@ -320,6 +322,21 @@ static void on_zout(GtkButton *b, gpointer d) { (void)b; (void)d; zoom_set(zoom 
 static void quit_all(void) { session_save(); conf_save(); gtk_main_quit(); }
 static gboolean on_delete(GtkWidget *w, GdkEvent *e, gpointer d) { (void)w; (void)e; (void)d; quit_all(); return TRUE; }
 
+/* F10: the okOS app menu. Web can't wait in the background (it has the whole screen to itself), so
+   going home closes it; the tabs come back next time. */
+static void on_menu_home(GtkMenuItem *i, gpointer d) { (void)i; (void)d; quit_all(); }
+static void app_menu(void) {
+    GtkWidget *m = gtk_menu_new();
+    GtkWidget *a = gtk_menu_item_new_with_label("Home screen (tabs come back next time)");
+    GtkWidget *b = gtk_menu_item_new_with_label("Quit Web");
+    GtkWidget *c = gtk_menu_item_new_with_label("Back");
+    g_signal_connect(a, "activate", G_CALLBACK(on_menu_home), 0);
+    g_signal_connect(b, "activate", G_CALLBACK(on_menu_home), 0);
+    gtk_menu_shell_append(GTK_MENU_SHELL(m), a); gtk_menu_shell_append(GTK_MENU_SHELL(m), b); gtk_menu_shell_append(GTK_MENU_SHELL(m), c);
+    gtk_widget_show_all(m);
+    gtk_menu_popup_at_widget(GTK_MENU(m), entry, GDK_GRAVITY_SOUTH, GDK_GRAVITY_NORTH, 0);
+    gtk_menu_shell_select_first(GTK_MENU_SHELL(m), FALSE);
+}
 static gboolean on_key(GtkWidget *w, GdkEventKey *e, gpointer d) {
     (void)w; (void)d;
     guint k = gdk_keyval_to_lower(e->keyval);
@@ -343,6 +360,7 @@ static gboolean on_key(GtkWidget *w, GdkEventKey *e, gpointer d) {
     if (alt && k == GDK_KEY_Left) { webkit_web_view_go_back(tabs[cur].v); return TRUE; }
     if (alt && k == GDK_KEY_Right) { webkit_web_view_go_forward(tabs[cur].v); return TRUE; }
     if (k == GDK_KEY_F5) { webkit_web_view_reload(tabs[cur].v); return TRUE; }
+    if (k == GDK_KEY_F10 || k == GDK_KEY_Menu) { app_menu(); return TRUE; }
     if (k == GDK_KEY_F6) { gtk_widget_grab_focus(entry); return TRUE; }
     if (k == GDK_KEY_Escape) {
         if (gtk_widget_has_focus(entry)) { gtk_widget_grab_focus(GTK_WIDGET(tabs[cur].v)); bar_update(); return TRUE; }
@@ -454,7 +472,7 @@ int main(int argc, char **argv) {
     gtk_style_context_add_class(gtk_widget_get_style_context(foot), "foot");
     hints = gtk_label_new(0);
     GString *h = g_string_new(0);
-    hint(h, "Ctrl+L", "Address"); hint(h, "Ctrl+T", "Tab"); hint(h, "Ctrl+I", "Pictures"); hint(h, "Ctrl+ -/+", "Zoom"); hint(h, "Win", "Home");
+    hint(h, "Ctrl+L", "Address"); hint(h, "Ctrl+T", "Tab"); hint(h, "Ctrl+I", "Pictures"); hint(h, "Ctrl+ -/+", "Zoom"); hint(h, "F10", "Menu");
     gtk_label_set_markup(GTK_LABEL(hints), h->str); g_string_free(h, TRUE);
     status = gtk_label_new("");
     gtk_style_context_add_class(gtk_widget_get_style_context(status), "dim");

@@ -1316,7 +1316,8 @@ static void browse(void) {
                 }
                 break;
             case K_SELECT: next_theme(); break;
-            case K_B: case K_MENU: sfx(SFX_BACK); g_quit = 1; break;
+            case K_B: sfx(SFX_BACK); g_quit = 1; break;
+            case K_MENU: { int r = ui_app_menu("Games", present); if (r == 1) plat_go_home(); else if (r == 2) { sfx(SFX_BACK); g_quit = 1; } break; }
             case K_X: {
                 sfx(SFX_SELECT);
                 if (!n) { rescan = 1; break; }

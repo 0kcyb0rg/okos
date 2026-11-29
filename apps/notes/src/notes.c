@@ -413,7 +413,8 @@ static void list(void) {
             case K_LEFT: case K_L1: sel = sel - UVIS < 0 ? 0 : sel - UVIS; sfx(SFX_MOVE); sel_t = t; break;
             case K_RIGHT: case K_R1: sel = sel + UVIS >= n ? n - 1 : sel + UVIS; sfx(SFX_MOVE); sel_t = t; break;
             case K_SELECT: next_theme(); break;
-            case K_B: case K_MENU: sfx(SFX_BACK); g_quit = 1; break;
+            case K_B: sfx(SFX_BACK); g_quit = 1; break;
+            case K_MENU: { int r = ui_app_menu("Notes", present); if (r == 1) plat_go_home(); else if (r == 2) { sfx(SFX_BACK); g_quit = 1; } break; }
             case K_X:
                 if (sel > 0 && ask("Delete this note?", notes[sel - 1].title, "It goes to the trash.", MOOD_SAD, "A:Delete  B:Keep it")) {
                     if (trash(notes[sel - 1].path) == 0) sfx(SFX_DONE); else sfx(SFX_ERROR);

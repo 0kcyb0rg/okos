@@ -224,6 +224,7 @@ static void queue_tick(void);
 static int g_quit = 0;   /* set once the user says yes to "Turn off ArchiveTV?": every screen backs out */
 static void autooff_check(void);
 static int quit_ask(void);
+static void present_back(void);
 static int list_loop_t(const char *title, int n, LabelFn fn, const char *footer, int *sel, const char *empty, const char **status, int tab) {
     LM.on = 0;   /* a list is up: the loading screen is over */
     if (g_quit) return K_MENU;
@@ -256,7 +257,9 @@ static int list_loop_t(const char *title, int n, LabelFn fn, const char *footer,
             if (k == K_B && tab >= 0) continue;   /* B does nothing on the main tabs (MENU turns the app off) */
             if (k == K_MENU) {
                 sfx(SFX_BACK);
-                if (quit_ask()) { g_quit = 1; SDL_EnableKeyRepeat(0, 0); return K_MENU; }
+                { int r = ui_app_menu("ArchiveTV", present_back);   /* the same app menu as every okOS app */
+                  if (r == 1) plat_go_home();
+                  else if (r == 2) { g_quit = 1; SDL_EnableKeyRepeat(0, 0); return K_MENU; } }
                 SDL_EnableKeyRepeat(300, 70); flush_keys(); bheld = 0;
                 continue;
             }
@@ -1777,6 +1780,7 @@ static void autooff_check(void) {
 #endif
     g_quit = 1;
 }
+static void present_back(void) { present(back); }
 static int quit_ask(void) {
     int k2 = ask("ArchiveTV", "Turn off ArchiveTV?", nq ? "Downloads resume next time" : 0, MOOD_SLEEP, "A:Yes  B:No");
     return k2 == K_A;

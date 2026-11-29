@@ -378,7 +378,8 @@ static void push_mouse(int type, int button) {
     eq_w = n;
 }
 static void ptr_move(int nx, int ny) {
-    if (nx < 0) nx = 0; if (ny < 0) ny = 0;
+    if (nx < 0) nx = 0;
+    if (ny < 0) ny = 0;
     if (nx >= SW) nx = SW - 1;
     if (ny >= SH) ny = SH - 1;
     if (nx == ptr_x && ny == ptr_y) return;
@@ -1206,3 +1207,34 @@ void plat_size(int *w, int *h) { *w = SW; *h = SH; }
 
 /* 1 = the display we opened went away (e.g. the firmware framebuffer was replaced by the real GPU driver) */
 int plat_display_gone(void) { return !headless && drm_fd >= 0 && access(drm_path, F_OK) != 0; }
+
+/* The app menu (MENU at an app's top level, the same in every okOS app): Keep it running and go home,
+   Quit, or Back. Draws over what's on screen; present() is the app's own. 0 = back, 1 = home, 2 = quit. */
+int ui_app_menu(const char *app, void (*present)(void)) {
+    int home_ok = getenv("OKOS_HOME_PID") != 0;   /* launched from the okOS home screen: it can wait there */
+    char quit[80]; snprintf(quit, sizeof quit, "Quit %s", app);
+    const char *items[3]; int act[3], n = 0;
+    if (home_ok) { items[n] = "Home screen (keep it running)"; act[n++] = 1; }
+    items[n] = quit; act[n++] = 2;
+    items[n] = "Back"; act[n++] = 0;
+    int tw, th; uint32_t *T = ui_target(&tw, &th); size_t sz = (size_t)tw * th * 4;
+    uint32_t *saved = malloc(sz); if (saved) memcpy(saved, T, sz);
+    int sel = 0;
+    SDL_Event e; while (SDL_PollEvent(&e)) {}
+    for (;;) {
+        if (saved) memcpy(T, saved, sz);
+        { struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts); ui_menu(app, items, n, sel, ts.tv_sec + ts.tv_nsec / 1e9); }
+        present();
+        while (SDL_PollEvent(&e)) {
+            if (e.type == SDL_QUIT) { free(saved); return 2; }
+            if (e.type != SDL_KEYDOWN) continue;
+            switch (e.key.keysym.sym) {
+            case K_UP: sel = (sel + n - 1) % n; break;
+            case K_DOWN: sel = (sel + 1) % n; break;
+            case K_A: case K_START: { int r = act[sel]; if (saved) memcpy(T, saved, sz); free(saved); return r; }
+            case K_B: case K_MENU: if (saved) memcpy(T, saved, sz); free(saved); return 0;
+            }
+        }
+        { struct timespec ts = { 0, 30000000 }; nanosleep(&ts, 0); }
+    }
+}

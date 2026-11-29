@@ -32,7 +32,7 @@ static VTerm *vt; static VTermScreen *vs;
 static int master = -1; static pid_t child = -1;
 static int FS = 3, CW, CH, cols, rows, ix, iy;   /* font scale, cell size, grid, top-left of the grid (real px) */
 static int dirty = 1;
-static VTermPos cur; static int cur_vis = 1;
+static VTermPos cur; static int cur_vis = 1, alt_screen, menu_req;   /* alt_screen: a full-screen program (htop, mc...) is up */
 /* scrollback */
 #define SBMAX 2000
 typedef struct { int n; VTermScreenCell *c; } SbLine;
@@ -45,6 +45,7 @@ static int cb_movecursor(VTermPos p, VTermPos o, int visible, void *u) { (void)o
 static int cb_prop(VTermProp p, VTermValue *v, void *u) {
     (void)u;
     if (p == VTERM_PROP_CURSORVISIBLE) cur_vis = v->boolean;
+    if (p == VTERM_PROP_ALTSCREEN) alt_screen = v->boolean;
     if (p == VTERM_PROP_MOUSE) { plat_pointer_mode(v->number != VTERM_PROP_MOUSE_NONE); if (!access("/tmp/okos-term-debug", F_OK)) fprintf(stderr, "okos-term: mouse mode %d\n", v->number); }   /* the program wants the mouse (a browser, htop...) */
     dirty = 1; return 1;
 }
@@ -292,6 +293,7 @@ static void key(int sym) {
     if ((sym & KM_CTRL) && (code == 12 || code == 74)) { if (FS > 2) { FS--; layout(); } return; }    /* Ctrl+- */
     if ((sym & KM_SHIFT) && code == 104) { sboff += rows - 1; if (sboff > sb_n) sboff = sb_n; dirty = 1; return; }   /* Shift+PgUp */
     if ((sym & KM_SHIFT) && code == 109) { sboff -= rows - 1; if (sboff < 0) sboff = 0; dirty = 1; return; }       /* Shift+PgDn */
+    if (code == 68 && !m && !alt_screen) { menu_req = 1; return; }   /* F10 at the shell: the okOS app menu (programs still get it) */
     sboff = 0;
     VTermKey k = VTERM_KEY_NONE;
     switch (code) {
@@ -379,6 +381,12 @@ int main(int argc, char **argv) {
         while (SDL_PollEvent(&e)) {
             if (e.type == SDL_QUIT) { g_quit = 1; break; }
             if (e.type == SDL_KEYDOWN) { key(e.key.keysym.sym); vterm_screen_flush_damage(vs); }
+            if (menu_req) {
+                menu_req = 0; plat_text_mode(0);
+                int r = ui_app_menu(title, present);
+                if (r == 1) plat_go_home(); else if (r == 2) g_quit = 1;
+                plat_text_mode(3); dirty = 1;
+            }
             if (e.type == SDL_MOUSEMOTION || e.type == SDL_MOUSEBUTTONDOWN || e.type == SDL_MOUSEBUTTONUP) {   /* pointer -> the cell under it */
                 int c = (e.mouse.x - ix) / CW, r = (e.mouse.y - iy) / CH;
                 if (c < 0) c = 0; if (c >= cols) c = cols - 1;

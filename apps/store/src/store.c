@@ -353,7 +353,8 @@ static void store(void) {
             case K_R1: tab = (tab + 1) % 4; sfx(SFX_TAB); break;
             case K_Y: sfx(SFX_SELECT); load_catalog(1); break;
             case K_SELECT: theme_cycle(); break;
-            case K_B: case K_MENU: sfx(SFX_BACK); g_quit = 1; break;
+            case K_B: sfx(SFX_BACK); g_quit = 1; break;
+            case K_MENU: { int r = ui_app_menu("Store", present); if (r == 1) plat_go_home(); else if (r == 2) { sfx(SFX_BACK); g_quit = 1; } break; }
             case K_A: case K_START: if (n) { sfx(SFX_SELECT); details(&pkgs[idx[*s]]); SDL_EnableKeyRepeat(300, 70); } break;
             }
         }

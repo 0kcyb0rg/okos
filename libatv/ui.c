@@ -1088,3 +1088,5 @@ void ui_sprites_check(void) {}
 USprite *ui_sprite_find(const char *name) { (void)name; return 0; }
 static int sprite_mascot(int x, int y, int s, int mood, double t) { (void)x; (void)y; (void)s; (void)mood; (void)t; return 0; }
 #endif
+
+uint32_t *ui_target(int *w, int *h) { if (w) *w = RW; if (h) *h = RH; return T; }

@@ -896,7 +896,7 @@ static void browse(void) {
             case K_R2: *s = n ? n - 1 : 0; sel_t = t; break;
             case K_L1: case K_R1: g_tab = !g_tab; sfx(SFX_TAB); sel_t = t; drives_t = -10; if (!g_tab) { char nm[256] = ""; if (nents && sel < nents) snprintf(nm, sizeof nm, "%s", ents[sel].name); go(cwd, nm[0] ? nm : 0); } break;
             case K_SELECT: next_theme(); break;
-            case K_MENU: sfx(SFX_BACK); g_quit = 1; break;
+            case K_MENU: { int r = ui_app_menu("Files", present); if (r == 1) plat_go_home(); else if (r == 2) { sfx(SFX_BACK); g_quit = 1; } break; }
             case K_B:
                 if (g_tab == 0 && strcmp(cwd, "/")) go_up();
                 else { sfx(SFX_BACK); g_quit = 1; }

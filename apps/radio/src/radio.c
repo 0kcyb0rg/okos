@@ -680,7 +680,8 @@ static void home(void) {
             switch (k) {
             case K_L1: tab = (tab + 2) % 3; sfx(SFX_TAB); sel_t = t; break;
             case K_R1: tab = (tab + 1) % 3; sfx(SFX_TAB); sel_t = t; break;
-            case K_B: case K_MENU: sfx(SFX_BACK); g_quit = 1; break;
+            case K_B: sfx(SFX_BACK); g_quit = 1; break;
+            case K_MENU: { int r = ui_app_menu("Radio", present); if (r == 1) plat_go_home(); else if (r == 2) { sfx(SFX_BACK); g_quit = 1; } break; }
             case K_SELECT: g_theme = (g_theme + 1) % ui_theme_count(); ui_set_theme(g_theme); theme_save(); sfx(SFX_TOGGLE); break;
             case K_Y: if (tab < 2 && n) { List *l = tab == 0 ? &L_fav : &L_all; St c = l->v[*s]; sfx(toggle_fav(&c) ? SFX_DONE : SFX_TOGGLE); } break;
             case K_A: case K_START:

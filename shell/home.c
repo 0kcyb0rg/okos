@@ -10,7 +10,7 @@
 #include "ui.h"
 
 #define OS_NAME "okOS"
-#define OS_VERSION "0.13.1"
+#define OS_VERSION "0.13.2"
 /* the installed okOS version: /usr/share/okos/version (okos-update keeps it); OS_VERSION is the fallback */
 static const char *os_version(void) {
     static char v[32];
@@ -1125,22 +1125,33 @@ static void home(void) {
         int n = 0; const char *hints = "A:Open  L/R:Tab  SELECT:Theme", *empty = 0, *badge = 0;
         int vol = -2, bri = -2;
         int nrun = 0;
-        if (g_tab == 1) {   /* Apps: the running ones first */
-            static int last_ntasks = 0;
+        static int runmap[64];   /* Apps rows: >= 0 a running task (Win+N), -1 not running */
+        if (g_tab == 1) {   /* Apps: each app once; a running one says so (Win+N). Running things that aren't in the list come first */
+            static int last_ntasks = 0, last_orph = 0;
             tasks_reap();
-            if (ntasks != last_ntasks) { sel[1] += ntasks - last_ntasks; if (sel[1] < 0) sel[1] = 0; last_ntasks = ntasks; }   /* stay on the same app */
+            int orph[8], norph = 0;
             for (int i = 0; i < ntasks; i++) {
-                static char wn[8][16]; snprintf(wn[i], sizeof wn[i], "Win+%d", i + 1);
-                rows[n].main = tasks[i].label; rows[n].side = wn[i]; rows[n].tone = 1;
-                rows[n].icon = ui_sprite_find(tasks[i].icon) ? tasks[i].icon : "app-default"; n++; nrun++;
+                int found = 0; for (int a = 0; a < napps; a++) if (!strcmp(apps[a].label, tasks[i].label)) found = 1;
+                if (!found) orph[norph++] = i;
             }
-            for (int i = 0; i < napps; i++) {
-                rows[n].main = apps[i].label; rows[n].side = ""; rows[n].tone = 0;
-                rows[n].icon = ui_sprite_find(apps[i].icon) ? apps[i].icon : "app-default"; n++;
+            if (ntasks != last_ntasks) { sel[1] += norph - last_orph; if (sel[1] < 0) sel[1] = 0; last_ntasks = ntasks; last_orph = norph; }   /* stay on the same app */
+            static char wn[16][16];
+            for (int o = 0; o < norph; o++) {
+                int i = orph[o];
+                snprintf(wn[n], sizeof wn[n], "Win+%d", i + 1);
+                rows[n].main = tasks[i].label; rows[n].side = wn[n]; rows[n].tone = 1;
+                rows[n].icon = ui_sprite_find(tasks[i].icon) ? tasks[i].icon : "app-default"; runmap[n] = i; n++; nrun++;
             }
+            for (int a = 0; a < napps && n < 60; a++) {
+                int ti = task_find(apps[a].label);
+                rows[n].main = apps[a].label; rows[n].tone = ti >= 0 ? 1 : 0; runmap[n] = ti;
+                if (ti >= 0) { snprintf(wn[n], sizeof wn[n], "Win+%d", ti + 1); rows[n].side = wn[n]; } else rows[n].side = "";
+                rows[n].icon = ui_sprite_find(apps[a].icon) ? apps[a].icon : "app-default"; n++;
+            }
+            runmap[n] = -1;
             rows[n].main = "Console"; rows[n].side = ""; rows[n].tone = 4; rows[n].icon = "app-console"; n++;
             empty = "No apps yet.\nPut one in ~/Apps";
-            hints = sel[1] < nrun ? "A:Back to it  X:Stop it  L/R:Tab  MENU:Power" : "A:Open  L/R:Tab  SELECT:Theme  MENU:Power";
+            hints = sel[1] < n && runmap[sel[1]] >= 0 ? "A:Back to it  X:Quit it  L/R:Tab  MENU:Power" : "A:Open  L/R:Tab  SELECT:Theme  MENU:Power";
         } else if (g_tab == 2) {   /* Wi-Fi */
             if (!wifi_ok) { empty = "Wi-Fi isn't available here."; }
             else {
@@ -1214,9 +1225,10 @@ static void home(void) {
             case K_MENU: power_menu(); break;
             case K_X:
                 if (tb == 2) { wifi_scan_start(1); sfx(SFX_SELECT); }
-                else if (tb == 1 && s < nrun) {
-                    char l2[96]; snprintf(l2, sizeof l2, "Stop %s?", tasks[s].label);
-                    if (ask(tasks[s].label, l2, "It's running in the background.", MOOD_WOW, "A:Stop it  B:Keep it")) { task_stop(s); sfx(SFX_DONE); }
+                else if (tb == 1 && s < n && runmap[s] >= 0) {
+                    int ti = runmap[s];
+                    char l2[96]; snprintf(l2, sizeof l2, "Quit %s?", tasks[ti].label);
+                    if (ask(tasks[ti].label, l2, "It's running in the background.", MOOD_WOW, "A:Quit it  B:Keep it")) { task_stop(ti); sfx(SFX_DONE); }
                 }
                 break;
             case K_LEFT: case K_RIGHT:
@@ -1235,7 +1247,7 @@ static void home(void) {
                 if (!n) break;
                 sfx(SFX_SELECT);
                 if (tb == 1) {
-                    if (s < nrun) task_resume(s);
+                    if (s < nrun) task_resume(runmap[s]);
                     else if (s - nrun < napps) launch(&apps[s - nrun]); else console();
                     apps_scan(); SDL_EnableKeyRepeat(300, 70);
                 } else if (tb == 2) {

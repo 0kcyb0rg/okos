@@ -92,6 +92,12 @@ Every app gets the Miyoo's buttons from the keyboard, and on the laptop the hint
 
 Each app row has a small icon. Icons are sprites named `app-<folder>` (for example `app-radio`), so you can redraw them in Pixel. An app can pick a different one with `"sprite": "name"` in its config.json; apps without one get `app-default`.
 
+### Leaving and quitting apps
+
+**MENU (F10) at an app's top level opens the same menu in every okOS app**: *Home screen (keep it running)*, *Quit <app>*, or *Back* (`ui_app_menu()` in plat_linux.c). B on an app's main screen still quits where it always did. In Terminal, F10 at the shell prompt opens it (full-screen programs like htop still get F10); in Web, F10 offers Home screen or Quit (Web closes either way and brings its tabs back next time).
+
+Only one of each app runs: opening an app that's already running brings it back. On the home screen each app is listed once; a running one says **Win+N** next to it, Enter goes back to it and X quits it.
+
 ### SD cards and USB sticks
 
 When a card or stick is plugged in, a little card (or stick) icon shows at the top right of every okOS screen, numbered after the running apps, and blinks for a few seconds when it first appears. Windows key + its number opens its menu from anywhere: **Copy games to this computer** (opens Games, which finds the games and copies them), **Open in Files**, or **Eject**. Once ejected, the icon goes away until it's plugged in again. okOS checks card readers for a card every 2 seconds (`/etc/tmpfiles.d/okos-media-poll.conf`), so readers that can't announce a card themselves still work.
