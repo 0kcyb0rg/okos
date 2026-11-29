@@ -182,7 +182,7 @@ EOF
     for f in etc/os-release usr/lib/os-release; do   # keep Ubuntu's updates from replacing okOS's os-release
         chroot "$ROOT" dpkg-divert --local --no-rename --divert "/$f.ubuntu" --add "/$f" >/dev/null 2>&1 || true
     done
-    cp --remove-destination "$ROOT/etc/os-release" "$ROOT/usr/lib/os-release"
+    [ "$ROOT/etc/os-release" -ef "$ROOT/usr/lib/os-release" ] || cp --remove-destination "$ROOT/etc/os-release" "$ROOT/usr/lib/os-release"
     chmod -R a+rX "$ROOT/opt/okos" "$ROOT/usr/share/okos"
     chroot "$ROOT" systemctl enable getty@tty1.service getty@tty2.service NetworkManager.service systemd-timesyncd.service okos-splash.service >/dev/null 2>&1 || true
     # remote login is installed but off until it's turned on in Settings (with a fresh password)
