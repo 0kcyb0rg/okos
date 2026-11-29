@@ -1,0 +1,7 @@
+{
+  "label": "Web",
+  "icon": "",
+  "iconsel": "",
+  "description": "Websites, drawn in the terminal (Carbonyl)",
+  "launch": "launch.sh"
+}

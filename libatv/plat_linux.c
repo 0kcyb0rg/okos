@@ -198,7 +198,8 @@ static void kms_close(void) {
 /* ======================= input: evdev ======================= */
 #define MAXDEV 16
 static struct { int fd; char path[40]; int abs; struct input_absinfo ax, ay; int x, y, down, pending_down; double t0; int x0, y0;
-                int pad, hat, stick, dirs; struct input_absinfo sx, sy; } dev[MAXDEV];   /* pad: a gamepad; hat/stick/dirs: d-pad bits held */
+                int pad, hat, stick, dirs; struct input_absinfo sx, sy;
+                int rel, tpad, tp_have, tp_lx, tp_ly, tp_moved; double tp_t0; } dev[MAXDEV];   /* rel: a mouse; tpad: a touchpad */   /* pad: a gamepad; hat/stick/dirs: d-pad bits held */
 static int ndev = 0;
 static double last_scan = -10;
 static int mod_shift, mod_ctrl, mod_alt, text_mode = 0;
@@ -218,8 +219,9 @@ static void scan_inputs(void) {
         if (have) continue;
         int fd = open(p, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
         if (fd < 0) continue;
-        unsigned long evb[1] = { 0 }, keyb[KEY_MAX / (8 * sizeof(long)) + 1], absb[ABS_MAX / (8 * sizeof(long)) + 1];
-        memset(keyb, 0, sizeof keyb); memset(absb, 0, sizeof absb);
+        unsigned long evb[1] = { 0 }, keyb[KEY_MAX / (8 * sizeof(long)) + 1], absb[ABS_MAX / (8 * sizeof(long)) + 1], relb[REL_MAX / (8 * sizeof(long)) + 1];
+        memset(keyb, 0, sizeof keyb); memset(absb, 0, sizeof absb); memset(relb, 0, sizeof relb);
+        ioctl(fd, EVIOCGBIT(EV_REL, sizeof relb), relb);
         ioctl(fd, EVIOCGBIT(0, sizeof evb), evb);
         ioctl(fd, EVIOCGBIT(EV_KEY, sizeof keyb), keyb);
         ioctl(fd, EVIOCGBIT(EV_ABS, sizeof absb), absb);
@@ -229,17 +231,21 @@ static void scan_inputs(void) {
         /* touchscreens and pens (INPUT_PROP_DIRECT) and absolute tablets; touchpads (BTN_TOOL_FINGER, not direct) are skipped */
         int is_abs = BIT(evb, EV_ABS) && BIT(absb, ABS_X) && BIT(absb, ABS_Y) && (BIT(keyb, BTN_TOUCH) || BIT(keyb, BTN_LEFT) || BIT(keyb, BTN_STYLUS))
                      && (BIT(propb, INPUT_PROP_DIRECT) || !BIT(keyb, BTN_TOOL_FINGER));
-        if (!is_kbd && !is_abs) { close(fd); continue; }
+        int is_rel = BIT(evb, EV_REL) && BIT(relb, REL_X) && BIT(relb, REL_Y);
+        int is_tpad = !is_abs && BIT(evb, EV_ABS) && BIT(absb, ABS_X) && BIT(absb, ABS_Y) && BIT(keyb, BTN_TOOL_FINGER);
+        if (!is_kbd && !is_abs && !is_rel && !is_tpad) { close(fd); continue; }
         memset(&dev[ndev], 0, sizeof dev[0]);
         dev[ndev].fd = fd; snprintf(dev[ndev].path, sizeof dev[0].path, "%s", p);
         if (is_abs) { dev[ndev].abs = 1; ioctl(fd, EVIOCGABS(ABS_X), &dev[ndev].ax); ioctl(fd, EVIOCGABS(ABS_Y), &dev[ndev].ay); }
+        else if (is_tpad) { dev[ndev].tpad = 1; ioctl(fd, EVIOCGABS(ABS_X), &dev[ndev].ax); ioctl(fd, EVIOCGABS(ABS_Y), &dev[ndev].ay); }
+        else if (is_rel && !is_kbd) dev[ndev].rel = 1;
         else if (is_pad) {
             dev[ndev].pad = 1;
             if (BIT(absb, ABS_X)) ioctl(fd, EVIOCGABS(ABS_X), &dev[ndev].sx);
             if (BIT(absb, ABS_Y)) ioctl(fd, EVIOCGABS(ABS_Y), &dev[ndev].sy);
         }
         char name[80] = "?"; ioctl(fd, EVIOCGNAME(sizeof name), name);
-        fprintf(stderr, "plat: input %s: %s%s\n", p, name, is_abs ? " (touch/pointer)" : is_pad ? " (gamepad)" : "");
+        fprintf(stderr, "plat: input %s: %s%s\n", p, name, is_abs ? " (touch/pointer)" : is_pad ? " (gamepad)" : dev[ndev].tpad ? " (touchpad)" : dev[ndev].rel ? " (mouse)" : "");
         ndev++;
     }
     closedir(d);
@@ -357,6 +363,96 @@ static int scale_abs(int v, struct input_absinfo *a, int size) {
     int r = (int)((long long)(v - a->minimum) * size / range);
     return r < 0 ? 0 : r >= size ? size - 1 : r;
 }
+/* ======================= pointer mode (a terminal browser and the like) ======================= */
+static int ptr_mode, ptr_x = -1, ptr_y = -1, ptr_drawn;   /* ptr_drawn: a mouse or touchpad moved it, so show the arrow */
+static int ptr_rdx, ptr_rdy;
+void plat_pointer_mode(int on) {
+    ptr_mode = on;
+    if (on && ptr_x < 0) { ptr_x = SW / 2; ptr_y = SH / 2; }
+}
+static void push_mouse(int type, int button) {
+    if (type != SDL_MOUSEMOTION && !access("/tmp/okos-term-debug", F_OK)) fprintf(stderr, "plat: mouse %d b%d at %d,%d\n", type, button, ptr_x, ptr_y);
+    int n = (eq_w + 1) % EQ; if (n == eq_r) return;
+    SDL_Event *e = &evq[eq_w]; memset(e, 0, sizeof *e);
+    e->mouse.type = (Uint8)type; e->mouse.button = (Uint8)button; e->mouse.x = ptr_x; e->mouse.y = ptr_y;
+    eq_w = n;
+}
+static void ptr_move(int nx, int ny) {
+    if (nx < 0) nx = 0; if (ny < 0) ny = 0;
+    if (nx >= SW) nx = SW - 1;
+    if (ny >= SH) ny = SH - 1;
+    if (nx == ptr_x && ny == ptr_y) return;
+    ptr_x = nx; ptr_y = ny; push_mouse(SDL_MOUSEMOTION, 0);
+}
+static void ptr_click(int b) { push_mouse(SDL_MOUSEBUTTONDOWN, b); push_mouse(SDL_MOUSEBUTTONUP, b); }
+static int ptr_button_of(int code) { return code == BTN_LEFT ? 1 : code == BTN_RIGHT ? 3 : code == BTN_MIDDLE ? 2 : 0; }
+/* returns 1 if the event was a pointer event (used or ignored) */
+static int pointer_event(int i, const struct input_event *e) {
+    if (dev[i].rel) {
+        if (!ptr_mode) return 1;
+        if (e->type == EV_REL) {
+            if (e->code == REL_X) ptr_rdx += e->value;
+            else if (e->code == REL_Y) ptr_rdy += e->value;
+            else if (e->code == REL_WHEEL) ptr_click(e->value > 0 ? 4 : 5);
+        } else if (e->type == EV_SYN && (ptr_rdx || ptr_rdy)) {
+            int s = SH >= 700 ? 2 : 1;
+            ptr_drawn = 1; ptr_move(ptr_x + ptr_rdx * s, ptr_y + ptr_rdy * s); ptr_rdx = ptr_rdy = 0;
+        } else if (e->type == EV_KEY && ptr_button_of(e->code) && e->value != 2) {
+            push_mouse(e->value ? SDL_MOUSEBUTTONDOWN : SDL_MOUSEBUTTONUP, ptr_button_of(e->code));
+        }
+        return 1;
+    }
+    if (dev[i].tpad) {
+        if (!ptr_mode) return 1;
+        if (e->type == EV_KEY && e->code == BTN_TOUCH) {
+            if (e->value == 1) { dev[i].tp_have = 0; dev[i].tp_moved = 0; dev[i].tp_t0 = mono(); }
+            else if (e->value == 0 && !dev[i].tp_moved && mono() - dev[i].tp_t0 < 0.25) ptr_click(1);   /* tap to click */
+        } else if (e->type == EV_KEY && ptr_button_of(e->code) && e->value != 2) {
+            dev[i].tp_moved = 1;   /* a real button press, not a tap */
+            push_mouse(e->value ? SDL_MOUSEBUTTONDOWN : SDL_MOUSEBUTTONUP, ptr_button_of(e->code));
+        } else if (e->type == EV_ABS && (e->code == ABS_X || e->code == ABS_Y)) {
+            int isx = e->code == ABS_X;
+            struct input_absinfo *a = isx ? &dev[i].ax : &dev[i].ay;
+            int range = a->maximum - a->minimum; if (range <= 0) return 1;
+            int *last = isx ? &dev[i].tp_lx : &dev[i].tp_ly;
+            if (dev[i].tp_have & (isx ? 1 : 2)) {
+                int d = e->value - *last;
+                int px = d * (isx ? SW : SH) * 3 / (range * 2);   /* the whole pad = 1.5 screens */
+                if (abs(d) * 40 > range) dev[i].tp_moved = 1;
+                if (px) { ptr_drawn = 1; if (isx) ptr_move(ptr_x + px, ptr_y); else ptr_move(ptr_x, ptr_y + px); *last = e->value; }
+            } else { *last = e->value; dev[i].tp_have |= isx ? 1 : 2; }
+        }
+        return 1;
+    }
+    if (dev[i].abs && ptr_mode) {   /* the touchscreen: the finger is the pointer */
+        if (e->type == EV_ABS && e->code == ABS_X) dev[i].x = scale_abs(e->value, &dev[i].ax, SW);
+        else if (e->type == EV_ABS && e->code == ABS_Y) dev[i].y = scale_abs(e->value, &dev[i].ay, SH);
+        else if (e->type == EV_KEY && (e->code == BTN_TOUCH || e->code == BTN_LEFT || e->code == BTN_STYLUS)) {
+            if (e->value == 1) dev[i].pending_down = 1;
+            else if (e->value == 0) push_mouse(SDL_MOUSEBUTTONUP, 1);
+        } else if (e->type == EV_SYN) {
+            ptr_drawn = 0; ptr_move(dev[i].x, dev[i].y);
+            if (dev[i].pending_down) { dev[i].pending_down = 0; push_mouse(SDL_MOUSEBUTTONDOWN, 1); }
+        }
+        return 1;
+    }
+    return 0;
+}
+/* the arrow, for mice and touchpads */
+static void pointer_draw(uint8_t *base, int pitch) {
+    if (!ptr_mode || !ptr_drawn || ptr_x < 0) return;
+    static const char *A[] = { "X", "XX", "X.X", "X..X", "X...X", "X....X", "X.....X", "X..XXXX", "X.X", "XX", "X" };
+    int s = SH >= 700 ? 2 : 1;
+    for (int j = 0; j < 11; j++) for (int i = 0; A[j][i]; i++) {
+        if (A[j][i] == ' ') continue;
+        uint32_t c = A[j][i] == 'X' ? 0x1a1a2e : 0xfff4e0;
+        for (int yy = 0; yy < s; yy++) for (int xx = 0; xx < s; xx++) {
+            int px = ptr_x + i * s + xx, py = ptr_y + j * s + yy;
+            if (px < 0 || py < 0 || px >= SW || py >= SH) continue;
+            ((uint32_t *)(base + (size_t)py * pitch))[px] = c;
+        }
+    }
+}
 static void read_inputs(void) {
     if (mono() - last_scan > 2.0) scan_inputs();
     for (int i = 0; i < ndev; i++) {
@@ -367,6 +463,7 @@ static void read_inputs(void) {
             if (n <= 0) break;
             for (int k = 0; k < (int)(n / (ssize_t)sizeof ev[0]); k++) {
                 struct input_event *e = &ev[k];
+                if (pointer_event(i, e)) continue;
                 if (dev[i].pad && e->value && (e->type == EV_KEY || (e->type == EV_ABS && (e->code == ABS_HAT0X || e->code == ABS_HAT0Y)))) ui_keynames = 0;
                 else if (!dev[i].pad && !dev[i].abs && e->type == EV_KEY && e->value == 1) ui_keynames = keynames_default;
                 if (e->type == EV_ABS && dev[i].pad) {
@@ -997,7 +1094,7 @@ int SDL_Flip(SDL_Surface *s) {
         return 0;
     }
     if (headless) { pip_composite((uint8_t *)shadow, SW * 4); battery_badge((uint8_t *)shadow, SW * 4); shot_feedback((uint8_t *)shadow, SW * 4); }
-    else if (fb[fb_cur ^ 1].map) { pip_composite(fb[fb_cur ^ 1].map, (int)fb[fb_cur ^ 1].pitch); battery_badge(fb[fb_cur ^ 1].map, (int)fb[fb_cur ^ 1].pitch); shot_feedback(fb[fb_cur ^ 1].map, (int)fb[fb_cur ^ 1].pitch); }
+    else if (fb[fb_cur ^ 1].map) { pip_composite(fb[fb_cur ^ 1].map, (int)fb[fb_cur ^ 1].pitch); battery_badge(fb[fb_cur ^ 1].map, (int)fb[fb_cur ^ 1].pitch); shot_feedback(fb[fb_cur ^ 1].map, (int)fb[fb_cur ^ 1].pitch); pointer_draw(fb[fb_cur ^ 1].map, (int)fb[fb_cur ^ 1].pitch); }
     if (headless) {
         const char *shot = getenv("ATV_SHOT");
         if (shot) {

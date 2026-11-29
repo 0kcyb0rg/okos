@@ -42,3 +42,5 @@ xwayland
 foot
 fonts-dejavu-core
 fontconfig
+libnss3
+unzip

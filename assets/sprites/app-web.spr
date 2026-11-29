@@ -1,0 +1,15 @@
+# okOS sprite. Letters are colour roles: . clear  o outline  p pink  d dark pink  l light pink
+# s screen  S screen shine  m grey  w white  y yellow  g green  t text  f feet  F feet ring
+# a antenna  n TV static  x ink
+sprite app-web 12 10
+frame icon
+...oooooo...
+..osgssgso..
+.osgggsssgo.
+.oggggssgso.
+.ossgggssso.
+.osssgsssso.
+.ossssgggso.
+..osssggso..
+...oooooo...
+............

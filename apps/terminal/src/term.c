@@ -42,7 +42,12 @@ static uint32_t pal[16], dfg, dbg, accent;
 static int cb_damage(VTermRect r, void *u) { (void)r; (void)u; dirty = 1; return 1; }
 static int cb_moverect(VTermRect a, VTermRect b, void *u) { (void)a; (void)b; (void)u; dirty = 1; return 1; }
 static int cb_movecursor(VTermPos p, VTermPos o, int visible, void *u) { (void)o; (void)u; cur = p; cur_vis = visible; dirty = 1; return 1; }
-static int cb_prop(VTermProp p, VTermValue *v, void *u) { (void)u; if (p == VTERM_PROP_CURSORVISIBLE) cur_vis = v->boolean; dirty = 1; return 1; }
+static int cb_prop(VTermProp p, VTermValue *v, void *u) {
+    (void)u;
+    if (p == VTERM_PROP_CURSORVISIBLE) cur_vis = v->boolean;
+    if (p == VTERM_PROP_MOUSE) { plat_pointer_mode(v->number != VTERM_PROP_MOUSE_NONE); if (!access("/tmp/okos-term-debug", F_OK)) fprintf(stderr, "okos-term: mouse mode %d\n", v->number); }   /* the program wants the mouse (a browser, htop...) */
+    dirty = 1; return 1;
+}
 static int cb_bell(void *u) { (void)u; return 1; }
 static int cb_push(int n, const VTermScreenCell *cells, void *u) {
     (void)u;
@@ -374,6 +379,15 @@ int main(int argc, char **argv) {
         while (SDL_PollEvent(&e)) {
             if (e.type == SDL_QUIT) { g_quit = 1; break; }
             if (e.type == SDL_KEYDOWN) { key(e.key.keysym.sym); vterm_screen_flush_damage(vs); }
+            if (e.type == SDL_MOUSEMOTION || e.type == SDL_MOUSEBUTTONDOWN || e.type == SDL_MOUSEBUTTONUP) {   /* pointer -> the cell under it */
+                int c = (e.mouse.x - ix) / CW, r = (e.mouse.y - iy) / CH;
+                if (c < 0) c = 0; if (c >= cols) c = cols - 1;
+                if (r < 0) r = 0; if (r >= rows) r = rows - 1;
+                vterm_mouse_move(vt, r, c, VTERM_MOD_NONE);
+                if (e.type != SDL_MOUSEMOTION) vterm_mouse_button(vt, e.mouse.button, e.type == SDL_MOUSEBUTTONDOWN, VTERM_MOD_NONE);
+                if (!access("/tmp/okos-term-debug", F_OK)) fprintf(stderr, "okos-term: mouse %d b%d at %d,%d -> row %d col %d\n", e.type, e.mouse.button, e.mouse.x, e.mouse.y, r, c);
+                dirty = 1;
+            }
         }
         if (plat_background()) { SDL_Flip(scr); continue; }   /* keep reading, nobody to draw for */
         double t = now_s();

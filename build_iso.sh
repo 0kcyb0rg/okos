@@ -5,7 +5,7 @@
 # Runs on Ubuntu 24.04 (x86-64) as root. Needs internet access to archive.ubuntu.com.
 # Work files go to $WORK (default /var/tmp/okos-build).
 set -euo pipefail
-VERSION=0.12.4
+VERSION=0.12.5
 HERE=$(cd "$(dirname "$0")" && pwd)
 WORK=${WORK:-/var/tmp/okos-build}
 OUT=${OUT:-$HERE/out}
@@ -149,8 +149,8 @@ configure() {
     cp -r "$HERE/apps/games/config.json" "$S/sfx" "$D/"
     install -m 644 "$HERE"/apps/games/build/cores/*_libretro.so "$HERE"/apps/games/cores/*.opt "$D/cores/"
     mkdir -p "$D/demos"; cp "$HERE"/apps/games/demos/* "$D/demos/"
-    # Terminal and Claude (script apps: cage + foot in the theme's colours)
-    for app in terminal claude; do
+    # Terminal, Claude and Web (they run in okos-term)
+    for app in terminal claude web; do
         D=$ROOT/opt/okos/apps/$(sed -n 's/.*"label"[^"]*"\([^"]*\)".*/\1/p' "$HERE/apps/$app/config.json"); rm -rf "$D"; mkdir -p "$D"
         install -m 755 "$HERE/apps/$app/launch.sh" "$D/"; cp "$HERE/apps/$app/config.json" "$D/"
     done
@@ -178,6 +178,11 @@ HOME_URL="https://okcyborg.com"
 UBUNTU_CODENAME=noble
 VERSION_CODENAME=noble
 EOF
+    echo "$VERSION" > "$U/version"   # okOS's own version (os-release can be swapped by Ubuntu's base-files)
+    for f in etc/os-release usr/lib/os-release; do   # keep Ubuntu's updates from replacing okOS's os-release
+        chroot "$ROOT" dpkg-divert --local --no-rename --divert "/$f.ubuntu" --add "/$f" >/dev/null 2>&1 || true
+    done
+    cp --remove-destination "$ROOT/etc/os-release" "$ROOT/usr/lib/os-release"
     chmod -R a+rX "$ROOT/opt/okos" "$ROOT/usr/share/okos"
     chroot "$ROOT" systemctl enable getty@tty1.service getty@tty2.service NetworkManager.service systemd-timesyncd.service okos-splash.service >/dev/null 2>&1 || true
     # remote login is installed but off until it's turned on in Settings (with a fresh password)
@@ -246,6 +251,11 @@ systemctl daemon-reload
 systemctl enable getty@tty1.service getty@tty2.service NetworkManager.service systemd-timesyncd.service >/dev/null 2>&1
 fc-cache -f >/dev/null 2>&1
 echo 2000 > /sys/module/block/parameters/events_dfl_poll_msecs 2>/dev/null
+# okOS's os-release, kept safe from Ubuntu's base-files updates
+for f in etc/os-release usr/lib/os-release; do
+    dpkg-divert --local --no-rename --divert "/$f.ubuntu" --add "/$f" >/dev/null 2>&1
+    [ -f "$(dirname "$0")/root/$f" ] && cp --remove-destination "$(dirname "$0")/root/$f" "/$f"
+done
 POST
     F=okos-update-$VERSION.tar.gz
     tar -czf "$OUT/$F" -C "$B" --owner=0 --group=0 root packages.txt version.txt post.sh

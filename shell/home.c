@@ -10,13 +10,13 @@
 #include "ui.h"
 
 #define OS_NAME "okOS"
-#define OS_VERSION "0.12.4"
-/* the installed okOS version: /etc/os-release follows okos-update; OS_VERSION is the fallback */
+#define OS_VERSION "0.12.5"
+/* the installed okOS version: /usr/share/okos/version (okos-update keeps it); OS_VERSION is the fallback */
 static const char *os_version(void) {
     static char v[32];
     if (!v[0]) {
-        FILE *f = fopen("/etc/os-release", "r"); char l[200];
-        if (f) { while (fgets(l, sizeof l, f)) if (!strncmp(l, "VERSION_ID=", 11)) { char *s = l + 11; if (*s == '"') s++; s[strcspn(s, "\"\n")] = 0; snprintf(v, sizeof v, "v%s", s); } fclose(f); }
+        FILE *f = fopen("/usr/share/okos/version", "r"); char l[200];   /* okOS's own (os-release can turn into Ubuntu's) */
+        if (f) { if (fgets(l, sizeof l, f)) { l[strcspn(l, "\n")] = 0; if (l[0]) snprintf(v, sizeof v, "v%s", l); } fclose(f); }
         if (!v[0]) snprintf(v, sizeof v, "v%s", OS_VERSION);
     }
     return v;

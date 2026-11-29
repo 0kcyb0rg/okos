@@ -1,0 +1,56 @@
+#!/bin/bash
+# okos-web: the Web app. Websites drawn right in the okOS terminal by Carbonyl (Chromium for terminals,
+# https://github.com/fathyb/carbonyl, BSD licence). Carbonyl is downloaded the first time (about 80 MB).
+# Mouse, touchpad and touchscreen work: okos-term passes them through.
+VER=0.0.3
+DIR=$HOME/.local/share/okos/carbonyl
+BIN=$DIR/carbonyl-$VER/carbonyl
+URL=https://github.com/fathyb/carbonyl/releases/download/v$VER/carbonyl.linux-amd64.zip
+HOMEPAGE=${OKOS_WEB_HOME:-https://lite.duckduckgo.com/lite/}
+P=$'\e[38;5;213m'; D=$'\e[2m'; N=$'\e[0m'; B=$'\e[1m'
+
+if [ ! -x "$BIN" ]; then
+    clear
+    echo "${P}${B}Web${N} on okOS"
+    echo
+    echo "Web uses Carbonyl, a Chromium that draws websites with coloured"
+    echo "blocks right here in the terminal. JavaScript, pictures and video work."
+    echo
+    echo "${D}It's from 2023, so it's an older Chromium: fine for reading and looking"
+    echo "things up, but don't sign in to anything important with it.${N}"
+    echo
+    read -r -p "Download it now? (about 80 MB) [Y/n] " a
+    case "$a" in n*|N*) exit 0 ;; esac
+    mkdir -p "$DIR"
+    T=$DIR/carbonyl.zip.part
+    echo
+    if ! curl -fL --progress-bar -o "$T" "$URL"; then
+        echo; echo "The download didn't work. Check the Wi-Fi and try again."; read -r -p "(Enter to go back) " _; exit 1
+    fi
+    echo "Unpacking..."
+    rm -rf "$DIR/carbonyl-$VER"
+    if ! unzip -q -o "$T" -d "$DIR"; then echo "Couldn't unpack it."; read -r -p "(Enter to go back) " _; exit 1; fi
+    rm -f "$T"
+    chmod +x "$BIN"
+fi
+
+while :; do
+    clear
+    echo "${P}${B}Web${N}"
+    echo
+    echo "Type a web address, or words to search for."
+    echo "${D}In a page: tap or click links, the arrows and Page Up/Down scroll,"
+    echo "the bar at the top has back, forward and reload. Ctrl+C comes back here.${N}"
+    echo
+    read -r -e -p "${P}>${N} " q || exit 0
+    [ -z "$q" ] && q=$HOMEPAGE
+    case "$q" in
+        quit|exit) exit 0 ;;
+        http://*|https://*|file://*) u=$q ;;
+        *" "*|"") u="https://lite.duckduckgo.com/lite/?q=$(printf '%s' "$q" | sed 's/ /+/g')" ;;
+        *.*) u="https://$q" ;;
+        *) u="https://lite.duckduckgo.com/lite/?q=$q" ;;
+    esac
+    # 20 frames a second is plenty in a terminal and leaves the Core 2 room to breathe
+    "$BIN" --fps=20 "$u" 2>>"$HOME/.local/share/okos/web.log"
+done

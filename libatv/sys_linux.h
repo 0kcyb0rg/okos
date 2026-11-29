@@ -45,6 +45,7 @@ typedef struct SDL_Surface {
 typedef union SDL_Event {
     Uint8 type;
     struct { Uint8 type, which, state; struct { Uint8 scancode; int sym; int mod; Uint16 unicode; } keysym; } key;
+    struct { Uint8 type, which, button, state; int x, y; } mouse;   /* pointer mode: real screen pixels; button 1 left, 2 middle, 3 right, 4/5 wheel */
     char pad[64];
 } SDL_Event;
 typedef struct SDL_AudioSpec {
@@ -58,6 +59,9 @@ typedef struct SDL_AudioSpec {
 #define SDL_DOUBLEBUF 0x40000000
 #define SDL_KEYDOWN 2
 #define SDL_KEYUP 3
+#define SDL_MOUSEMOTION 4
+#define SDL_MOUSEBUTTONDOWN 5
+#define SDL_MOUSEBUTTONUP 6
 #define SDL_QUIT 12
 #define AUDIO_S16SYS 0x8010
 int SDL_Init(Uint32);
@@ -91,7 +95,8 @@ int plat_drives(PlatDrive *out, int max);
 int plat_drive_mount(PlatDrive *d);      /* opens it under /media/$USER (0 = ok) */
 int plat_drive_eject(PlatDrive *d);      /* closes it so it can be taken out (0 = ok) */
 const char *plat_take_switch_drive(void);   /* okos-home: after K_SWITCH with plat_take_switch() == -3, which drive */
-void plat_go_home(void);            /* step into the background, as the Windows key does (if home launched us) */
+void plat_go_home(void);
+void plat_pointer_mode(int on);   /* 1: the touchscreen, touchpad and mice send SDL_MOUSE* events (with a pointer drawn) instead of taps */            /* step into the background, as the Windows key does (if home launched us) */
 int plat_pads(void);                 /* gamepads plugged in */
 void plat_text_mode(int on);      /* 1 = a real keyboard types letters (K_TEXT | char) instead of pressing buttons;
                                     2 = a text editor: Enter, Backspace (8), Delete (127) and Tab come as K_TEXT too, Esc = B, Ctrl+S = START
