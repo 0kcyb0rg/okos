@@ -727,6 +727,14 @@ static void open_ent(int i, int as_text) {
             if (run_app(dir, argv, 0) != 127) return;
         }
     }
+    if (!as_text && ext_in(ents[i].name, " epub ")) {   /* a book: Books reads it */
+        char dir[600];
+        if (find_app("Books", dir, sizeof dir) == 0) {
+            char launch[700]; snprintf(launch, sizeof launch, "%s/launch.sh", dir);
+            char *const argv[] = { launch, p, 0 };
+            if (run_app(dir, argv, 0) != 127) return;
+        }
+    }
     if (k == FK_TEXT) view_text(p);
     else if (k == FK_IMAGE) view_picture(i);
     else if (k == FK_MUSIC) play_music(i);

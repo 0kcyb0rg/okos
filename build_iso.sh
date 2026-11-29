@@ -5,7 +5,7 @@
 # Runs on Ubuntu 24.04 (x86-64) as root. Needs internet access to archive.ubuntu.com.
 # Work files go to $WORK (default /var/tmp/okos-build).
 set -euo pipefail
-VERSION=0.14.0
+VERSION=0.15.0
 HERE=$(cd "$(dirname "$0")" && pwd)
 WORK=${WORK:-/var/tmp/okos-build}
 OUT=${OUT:-$HERE/out}
@@ -50,6 +50,7 @@ apps() {
     "$HERE/apps/pixel/src/build_linux.sh" "$FF"
     "$HERE/apps/files/src/build_linux.sh" "$FF"
     "$HERE/apps/notes/src/build_linux.sh" "$FF"
+    "$HERE/apps/books/src/build_linux.sh" "$FF"
     "$HERE/apps/terminal/src/build_linux.sh" "$FF"
     "$HERE/apps/games/src/build_linux.sh" "$FF"
     "$HERE/apps/browser/src/build_linux.sh"
@@ -139,7 +140,7 @@ configure() {
     cp "$S/music/music.ogg" "$S/music/music.txt" "$D/music/"
     cp "$S/overlays/effects.txt" "$S/overlays/scanv.ovl" "$S/overlays/scanv_1280x768.ovl" "$D/overlays/"
     # Radio and the Store
-    for app in radio store pixel files notes; do
+    for app in radio store pixel files notes books; do
         D=$ROOT/opt/okos/apps/$(sed -n 's/.*"label"[^"]*"\([^"]*\)".*/\1/p' "$HERE/apps/$app/config.json"); rm -rf "$D"; mkdir -p "$D"
         install -m 755 "$HERE/apps/$app/build/$app" "$HERE/apps/$app/launch.sh" "$D/"
         cp -r "$HERE/apps/$app/config.json" "$S/sfx" "$D/"

@@ -1,0 +1,7 @@
+{
+  "label": "Books",
+  "icon": "",
+  "iconsel": "",
+  "description": "Read EPUB and text books",
+  "launch": "launch.sh"
+}
