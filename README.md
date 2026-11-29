@@ -71,6 +71,8 @@ Every app gets the Miyoo's buttons from the keyboard, and on the laptop the hint
   - In a game: Esc (or Select+Start on a pad) opens the menu: Resume, Start over, Change disc (for multi-disc `.m3u` games), Controls, Home screen, Save and quit. Keyboard: arrows, Z/Space = Cross, X = Circle, A = Square, S = Triangle, Q/W = L1/R1, E/R = L2/R2, Enter = Start, Right Shift or Backspace = Select. The Windows key pauses the game and goes home; Win+number comes back.
   - A PlayStation BIOS is optional: games start with the built-in HLE BIOS, and putting a real one (`scph5501.bin` etc.) in `~/Games/bios` makes more of them work. Core settings can be changed in `~/.config/okos/games/pcsx_rearmed.opt` (`key = value`). By default it skips drawing a frame now and then if the laptop falls behind, so the sound stays smooth.
   - "okOS Pad Test" comes with it: a tiny PlayStation program (source in `apps/games/demo`) that moves a square with the d-pad, colours it by button, lights a box for each button and beeps while Cross is held, for checking a pad and the sound.
+- **Web**: websites drawn right in the okOS terminal by [Carbonyl](https://github.com/fathyb/carbonyl), a Chromium for terminals: JavaScript, pictures and video work, and it runs fine without AVX. The first time, it downloads Carbonyl (about 80 MB) into `~/.local/share/okos/carbonyl`. Type an address or search words (searches go to DuckDuckGo Lite); in a page, tap or click links, arrows and Page Up/Down scroll, the bar at the top has back, forward and reload, and Ctrl+C goes back to the address prompt. Carbonyl 0.0.3 is from 2023, an older Chromium (sandboxed), so it's for reading, not for signing in to anything important.
+  - Programs in okos-term that ask for the mouse (Carbonyl, htop, mc…) get it: touchscreen taps, touchpads (tap to click, the buttons) and USB mice are passed through as terminal mouse events, with an arrow drawn for mice and touchpads (`plat_pointer_mode`).
 - **Pixel**: edits okOS's pixel art, meaning the laptop mascot (every mood and frame), ArchiveTV's TV, and the gear and star icons.
   - Each pixel is a colour role (outline, pink, screen, feet…), not a fixed colour, so one drawing works in all four themes. The right side previews the frame in Cute, Night, Game Boy and Plain at once.
   - Keys: A paints (hold A and move to draw), X erases, B picks the colour under the cursor, Y undoes. L/R change colour and L2/R2 change frame. SELECT paints on all frames at once, which is handy for the body or the feet. START saves. Tapping a pixel or a swatch works too.
@@ -101,6 +103,9 @@ When a card or stick is plugged in, a little card (or stick) icon shows at the t
 - Sound from several apps mixes (ALSA dmix), so menu sounds still work while the radio plays.
 
 ### Updating okOS
+
+The okOS version lives in `/usr/share/okos/version` (since 0.12.5; Ubuntu's base-files updates could turn `/etc/os-release` into Ubuntu's, which hid okOS updates; os-release is now diverted too). An older install that Settings says is up to date can be brought up to the newest okOS from Terminal or the Console: `curl -L raw.githubusercontent.com/0kcyb0rg/okos/updates/u | sudo sh` (keeps your files, then restarts).
+
 
 okOS updates itself from this repo's [`updates` branch](https://github.com/0kcyb0rg/okos/tree/updates), separately from Ubuntu's package updates (the repo has to be public for that):
 
