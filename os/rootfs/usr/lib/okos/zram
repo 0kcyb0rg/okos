@@ -1,0 +1,13 @@
+#!/bin/sh
+# okOS: compressed swap in memory (zram), half the RAM in size, used before the swap file on the drive.
+case "$1" in
+start)
+    [ -e /run/okos-zram ] && exit 0
+    modprobe zram num_devices=1 || exit 1
+    KB=$(awk '/MemTotal/ {print int($2 / 2)}' /proc/meminfo)
+    D=$(zramctl --find --size "${KB}K" --algorithm zstd 2>/dev/null || zramctl --find --size "${KB}K") || exit 1
+    mkswap -q "$D" >/dev/null && swapon -p 100 "$D" && echo "$D" > /run/okos-zram ;;
+stop)
+    D=$(cat /run/okos-zram 2>/dev/null) || exit 0
+    swapoff "$D" && zramctl --reset "$D"; rm -f /run/okos-zram ;;
+esac

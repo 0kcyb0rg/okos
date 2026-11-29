@@ -1,0 +1,16 @@
+# okOS: compressed swap in memory (zram). On a 2 GB laptop, squeezing idle memory (about 3:1 with zstd)
+# is far quicker than writing it to the drive; the swap file there stays as a last resort.
+[Unit]
+Description=okOS compressed memory (zram swap)
+DefaultDependencies=no
+After=systemd-modules-load.service
+Before=swap.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/lib/okos/zram start
+ExecStop=/usr/lib/okos/zram stop
+
+[Install]
+WantedBy=swap.target

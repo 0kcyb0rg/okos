@@ -5,7 +5,7 @@
 # Runs on Ubuntu 24.04 (x86-64) as root. Needs internet access to archive.ubuntu.com.
 # Work files go to $WORK (default /var/tmp/okos-build).
 set -euo pipefail
-VERSION=0.13.0
+VERSION=0.13.1
 HERE=$(cd "$(dirname "$0")" && pwd)
 WORK=${WORK:-/var/tmp/okos-build}
 OUT=${OUT:-$HERE/out}
@@ -187,6 +187,11 @@ EOF
     [ "$ROOT/etc/os-release" -ef "$ROOT/usr/lib/os-release" ] || cp --remove-destination "$ROOT/etc/os-release" "$ROOT/usr/lib/os-release"
     chmod -R a+rX "$ROOT/opt/okos" "$ROOT/usr/share/okos"
     chroot "$ROOT" systemctl enable getty@tty1.service getty@tty2.service NetworkManager.service systemd-timesyncd.service okos-splash.service >/dev/null 2>&1 || true
+    chroot "$ROOT" systemctl enable okos-zram.service >/dev/null 2>&1 || true
+    # a quicker, quieter boot: nothing here needs these (updates are Settings' job, and the log lives in memory)
+    chroot "$ROOT" systemctl disable motd-news.timer dpkg-db-backup.timer e2scrub_all.timer e2scrub_reap.service apt-daily.timer apt-daily-upgrade.timer NetworkManager-wait-online.service >/dev/null 2>&1 || true
+    chroot "$ROOT" systemctl mask apt-daily.service apt-daily-upgrade.service ldconfig.service >/dev/null 2>&1 || true   # apt runs ldconfig itself
+    chroot "$ROOT" systemctl disable console-setup.service >/dev/null 2>&1 || true   # okOS sets its own console font
     # remote login is installed but off until it's turned on in Settings (with a fresh password)
     chroot "$ROOT" systemctl disable ssh.service ssh.socket >/dev/null 2>&1 || true
     rm -f "$ROOT"/etc/ssh/ssh_host_*
@@ -253,6 +258,13 @@ systemctl daemon-reload
 systemctl enable getty@tty1.service getty@tty2.service NetworkManager.service systemd-timesyncd.service >/dev/null 2>&1
 fc-cache -f >/dev/null 2>&1
 echo 2000 > /sys/module/block/parameters/events_dfl_poll_msecs 2>/dev/null
+# 0.13.1: compressed memory, fewer writes to the card, a quicker boot
+systemctl enable --now okos-zram.service >/dev/null 2>&1
+sysctl -q --system >/dev/null 2>&1
+systemctl restart systemd-journald >/dev/null 2>&1
+systemctl disable --now motd-news.timer dpkg-db-backup.timer e2scrub_all.timer e2scrub_reap.service apt-daily.timer apt-daily-upgrade.timer NetworkManager-wait-online.service >/dev/null 2>&1
+systemctl mask apt-daily.service apt-daily-upgrade.service ldconfig.service >/dev/null 2>&1
+systemctl disable console-setup.service >/dev/null 2>&1
 # okOS's os-release, kept safe from Ubuntu's base-files updates
 for f in etc/os-release usr/lib/os-release; do
     dpkg-divert --local --no-rename --divert "/$f.ubuntu" --add "/$f" >/dev/null 2>&1
