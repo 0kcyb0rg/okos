@@ -5,7 +5,7 @@
 # Runs on Ubuntu 24.04 (x86-64) as root. Needs internet access to archive.ubuntu.com.
 # Work files go to $WORK (default /var/tmp/okos-build).
 set -euo pipefail
-VERSION=0.13.2
+VERSION=0.14.0
 HERE=$(cd "$(dirname "$0")" && pwd)
 WORK=${WORK:-/var/tmp/okos-build}
 OUT=${OUT:-$HERE/out}
@@ -20,7 +20,7 @@ say() { printf '\n\033[1;35m== %s\033[0m\n' "$*"; }
 host_deps() {
     say "build tools"
     apt-get install -y --no-install-recommends debootstrap squashfs-tools xorriso grub-pc-bin grub-efi-amd64-bin grub-common \
-        mtools gcc make nasm pkg-config libdrm-dev libasound2-dev zlib1g-dev libgnutls28-dev libvterm-dev git libwebkit2gtk-4.1-dev libgtk-3-dev python3-fonttools dpkg-dev imagemagick python3 >/dev/null
+        mtools gcc make nasm pkg-config libdrm-dev libasound2-dev zlib1g-dev libgnutls28-dev libvterm-dev git libwebkit2gtk-4.1-dev libgtk-3-dev cmake libgl-dev libegl-dev libpng-dev python3-fonttools dpkg-dev imagemagick python3 >/dev/null
 }
 
 ffmpeg_min() {
@@ -150,6 +150,7 @@ configure() {
     install -m 755 "$HERE/apps/games/build/games" "$HERE/apps/games/launch.sh" "$D/"
     cp -r "$HERE/apps/games/config.json" "$S/sfx" "$D/"
     install -m 644 "$HERE"/apps/games/build/cores/*_libretro.so "$HERE"/apps/games/cores/*.opt "$D/cores/"
+    [ -d "$HERE/apps/games/build/cores/PPSSPP" ] && cp -r "$HERE/apps/games/build/cores/PPSSPP" "$D/cores/"
     mkdir -p "$D/demos"; cp "$HERE"/apps/games/demos/* "$D/demos/"
     # Terminal, Claude and Web (they run in okos-term)
     for app in terminal claude web; do

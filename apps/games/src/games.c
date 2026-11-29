@@ -152,7 +152,30 @@ typedef struct {
 } Sys;
 static const Sys SYS[] = {
     { "psx", "PlayStation", "PS1", "pcsx_rearmed", "cue chd pbp m3u", "bin iso img exe", "psx ps1 psone playstation ps", "game-psx" },
+    { "psp", "PSP", "PSP", "ppsspp", "cso", "iso pbp chd elf prx", "psp", "game-psp" },
 };
+#define SYS_PSX 0
+#define SYS_PSP 1
+/* .pbp and .iso can be either: look inside */
+static int sniff_sys(const char *path, int guess) {
+    const char *x = strrchr(path, '.'); if (!x) return guess;
+    FILE *f = fopen(path, "rb"); if (!f) return guess;
+    unsigned char h[40]; int r = guess;
+    if (!strcasecmp(x, ".pbp") && fread(h, 1, 40, f) == 40 && !memcmp(h, "\0PBP", 4)) {
+        unsigned psar = h[36] | h[37] << 8 | h[38] << 16 | (unsigned)h[39] << 24;   /* DATA.PSAR offset */
+        char m[8] = { 0 };
+        if (fseek(f, psar, SEEK_SET) == 0 && fread(m, 1, 8, f) == 8)
+            r = (!memcmp(m, "PSISOIMG", 8) || !memcmp(m, "PSTITLEI", 8)) ? SYS_PSX : SYS_PSP;   /* PS1 classics vs PSP */
+        else r = SYS_PSP;
+    } else if (!strcasecmp(x, ".iso")) {
+        char buf[2048];   /* ISO9660 primary volume: a PSP disc says PSP GAME */
+        if (fseek(f, 0x8000, SEEK_SET) == 0 && fread(buf, 1, sizeof buf, f) == sizeof buf) {
+            for (int i = 0; i + 8 <= (int)sizeof buf; i++) if (!memcmp(buf + i, "PSP GAME", 8)) { r = SYS_PSP; break; }
+        }
+    }
+    fclose(f);
+    return r;
+}
 #define NSYS (int)(sizeof SYS / sizeof SYS[0])
 #define SYS_LINUX NSYS   /* the "system" of Linux games */
 
@@ -352,10 +375,11 @@ static void scan_dir(const char *dir, int depth, int hint) {
         if (!S_ISREG(st.st_mode)) continue;
         const char *x = ext_of(e->d_name);
         int sys = -1;
+        if (hint >= 0 && (word_in(x, SYS[hint].exts) || word_in(x, SYS[hint].folder_exts))) sys = hint;   /* the folder says which system */
         for (int s = 0; s < NSYS && sys < 0; s++) if (word_in(x, SYS[s].exts)) sys = s;
-        if (sys < 0 && hint >= 0 && word_in(x, SYS[hint].folder_exts)) sys = hint;
         if (sys < 0) continue;
         if (!strcasecmp(x, "exe") && st.st_size > 2 * 1024 * 1024) continue;   /* a PlayStation program is small; this is something else */
+        if (!strcasecmp(x, "pbp") || !strcasecmp(x, "iso")) sys = sniff_sys(p, sys);
         Game *g = add_game(); g->sys = sys;
         clean_title(g->name, sizeof g->name, e->d_name);
         snprintf(g->path, sizeof g->path, "%s", p);
@@ -841,6 +865,10 @@ static void play_rom(Game *g) {
     snprintf(bios_dir, sizeof bios_dir, "%s/bios", games_dir); mkdirs(bios_dir);
     snprintf(save_dir, sizeof save_dir, "%s/saves/%s", games_dir, s->id); mkdirs(save_dir);
     state_path(g, st_base, sizeof st_base);
+    if (!strcmp(s->core, "ppsspp")) {   /* PPSSPP's own files (fonts, compat.ini...) come with the app */
+        char l[800], t[800]; snprintf(l, sizeof l, "%s/PPSSPP", bios_dir); snprintf(t, sizeof t, "%s/cores/PPSSPP", appdir);
+        struct stat lst; if (lstat(l, &lst) != 0 && symlink(t, l) != 0) fprintf(stderr, "games: couldn't link %s\n", l);
+    }
     nopts = 0; overrides_n = 0;
     char p[900];
     snprintf(p, sizeof p, "%s/cores/%s.opt", appdir, s->core); opt_file(p);
@@ -880,6 +908,13 @@ static void play_rom(Game *g) {
     else { snprintf(msg_text, sizeof msg_text, "Select+Start: menu"); msg_until = now_s() + 3; }
 
     { const char *wd = getenv("OKOS_GAMES_WAV"); if (wd) wav_dump = fopen(wd, "wb"); }
+    if (getenv("OKOS_GAMES_BENCH")) {   /* run flat out for a few seconds and say how fast (testing) */
+        double b0 = now_s(); long nf = 0; struct timespec c0, c1; clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &c0);
+        while (now_s() - b0 < atof(getenv("OKOS_GAMES_BENCH"))) { C.run(); nf++; }
+        clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &c1);
+        double wall = now_s() - b0, cpu = (c1.tv_sec - c0.tv_sec) + (c1.tv_nsec - c0.tv_nsec) / 1e9;
+        fprintf(stderr, "games: bench %ld frames in %.2f s = %.1f fps (cpu %.2f s, %.2f ms/frame)\n", nf, wall, nf / wall, cpu, cpu * 1000 / nf);
+    }
     ring_r = ring_w = 0; emu_audio = 1; emu_mute = 0;
     plat_text_mode(4); SDL_EnableKeyRepeat(0, 0); flush_keys();
     held_mask = 0; borders = 2;
@@ -1377,7 +1412,9 @@ int main(int argc, char **argv) {
         if (argv[3][0] != '/') { char cwd[512]; if (getcwd(cwd, sizeof cwd)) snprintf(one.path, sizeof one.path, "%s/%s", cwd, argv[3]); }
         clean_title(one.name, sizeof one.name, one.path);
         one.sys = 0;
-        for (int s = 0; s < NSYS; s++) if (word_in(ext_of(one.path), SYS[s].exts) || word_in(ext_of(one.path), SYS[s].folder_exts)) { one.sys = s; break; }
+        for (int s = 0; s < NSYS; s++) if (word_in(ext_of(one.path), SYS[s].exts)) { one.sys = s; break; }
+        if (strstr(one.path, "/psp/") || strstr(one.path, "/PSP/")) one.sys = SYS_PSP;
+        one.sys = sniff_sys(one.path, one.sys);
         play(&one);
     } else browse();
     if (audio_ok) SDL_CloseAudio();

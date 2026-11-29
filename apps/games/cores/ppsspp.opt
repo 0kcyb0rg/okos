@@ -1,0 +1,13 @@
+# okOS defaults for the PSP core (PPSSPP). Override in ~/.config/okos/games/ppsspp.opt
+# The Games app draws frames itself, so PPSSPP renders in software (its JIT rasterizer)
+ppsspp_backend = none
+ppsspp_software_rendering = enabled
+ppsspp_internal_resolution = 480x272
+ppsspp_cpu_core = JIT
+ppsspp_fast_memory = enabled
+# skip frames when the laptop falls behind
+ppsspp_auto_frameskip = enabled
+ppsspp_frameskip = 2
+ppsspp_frameskiptype = Number of frames
+ppsspp_texture_scaling_level = disabled
+ppsspp_texture_filtering = Auto
